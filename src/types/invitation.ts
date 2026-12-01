@@ -67,10 +67,12 @@ export type InvitationMusic = {
 };
 
 export type InvitationRSVPConfig = {
+  mode?: 'demo' | 'live';
   title?: string;
   description?: string;
   deadline?: string;
   fields?: readonly ('name' | 'attendance' | 'companions' | 'message')[];
+  maxCompanions?: number;
 };
 
 export type InvitationContent = {
@@ -84,6 +86,7 @@ export type InvitationContent = {
 
 export type Invitation = {
   slug: InvitationSlug;
+  eventId?: string;
   status: 'draft' | 'published';
   templateId: InvitationTemplateId;
   event: InvitationEvent;

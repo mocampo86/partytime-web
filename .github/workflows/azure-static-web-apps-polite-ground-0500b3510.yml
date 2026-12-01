@@ -46,7 +46,8 @@ jobs:
 
           ###### Repository/Build Configurations ######
           app_location: "/"
-          api_location: ""
+          api_location: "api"
+          api_build_command: "npm ci && npm run build"
           output_location: "dist"
           github_id_token: ${{ steps.idtoken.outputs.result }}
           ###### End of Repository/Build Configurations ######

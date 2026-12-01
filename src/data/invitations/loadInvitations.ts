@@ -41,7 +41,10 @@ const FEATURE_NAMES = [
   'share',
 ] as const satisfies readonly (keyof InvitationFeatures)[];
 const RSVP_FIELDS = ['name', 'attendance', 'companions', 'message'] as const;
+const RSVP_MODES = ['demo', 'live'] as const;
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/i;
+const EVENT_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const UTC_OFFSET_PATTERN = /^(?:[+-](?:0\d|1[0-3]):[0-5]\d|[+-]14:00)$/;
@@ -341,11 +344,39 @@ function parseRsvp(value: unknown, errors: string[]): InvitationRSVPConfig | und
     errors.push('rsvp.deadline debe tener formato YYYY-MM-DD válido.');
   }
 
+  const mode = value.mode;
+  if (
+    mode !== undefined &&
+    !RSVP_MODES.includes(mode as (typeof RSVP_MODES)[number])
+  ) {
+    errors.push('rsvp.mode debe ser "demo" o "live".');
+  }
+
+  const maxCompanions = value.maxCompanions;
+  if (
+    maxCompanions !== undefined &&
+    (typeof maxCompanions !== 'number' ||
+      !Number.isInteger(maxCompanions) ||
+      maxCompanions < 0 ||
+      maxCompanions > 10)
+  ) {
+    errors.push('rsvp.maxCompanions debe ser un entero entre 0 y 10.');
+  }
+
   return {
+    ...(mode && RSVP_MODES.includes(mode as (typeof RSVP_MODES)[number])
+      ? { mode: mode as InvitationRSVPConfig['mode'] }
+      : {}),
     ...(title ? { title } : {}),
     ...(description ? { description } : {}),
     ...(deadline && isValidEventDate(deadline) ? { deadline } : {}),
     ...(Array.isArray(fields) ? { fields: fields as InvitationRSVPConfig['fields'] } : {}),
+    ...(typeof maxCompanions === 'number' &&
+    Number.isInteger(maxCompanions) &&
+    maxCompanions >= 0 &&
+    maxCompanions <= 10
+      ? { maxCompanions }
+      : {}),
   };
 }
 
@@ -447,6 +478,10 @@ export function parseInvitation(
   }
   const status = input.status;
   if (status !== 'draft' && status !== 'published') errors.push('status debe ser "draft" o "published".');
+  const eventId = getOptionalString(input.eventId, 'eventId', errors);
+  if (eventId && !EVENT_ID_PATTERN.test(eventId)) {
+    errors.push('eventId debe ser un UUID válido.');
+  }
   const templateId = getString(input.templateId);
   if (!templateId || !allowedTemplateIds.includes(templateId)) {
     errors.push('templateId debe corresponder a un template registrado.');
@@ -467,8 +502,27 @@ export function parseInvitation(
     if (!event.utcOffset) errors.push('Las invitaciones publicadas requieren event.utcOffset.');
     if (!event.venueName) errors.push('Las invitaciones publicadas requieren event.venueName.');
     if (features?.rsvp) {
-      errors.push('Las invitaciones publicadas no pueden habilitar el RSVP simulado.');
+      if (!eventId) {
+        errors.push('Las invitaciones publicadas con RSVP requieren un eventId UUID.');
+      }
+      if (rsvp?.mode !== 'live') {
+        errors.push('Las invitaciones publicadas solo pueden habilitar RSVP con rsvp.mode "live".');
+      }
+      if (typeof rsvp?.maxCompanions !== 'number') {
+        errors.push('Las invitaciones publicadas con RSVP requieren rsvp.maxCompanions.');
+      }
     }
+  }
+
+  if (rsvp?.mode === 'live' && !eventId) {
+    errors.push('rsvp.mode "live" requiere eventId.');
+  }
+  if (
+    rsvp?.mode === 'live' &&
+    rsvp.fields &&
+    (!rsvp.fields.includes('name') || !rsvp.fields.includes('attendance'))
+  ) {
+    errors.push('rsvp.fields live debe incluir name y attendance.');
   }
 
   if (
@@ -486,6 +540,7 @@ export function parseInvitation(
     errors,
     invitation: {
       slug,
+      ...(eventId && EVENT_ID_PATTERN.test(eventId) ? { eventId } : {}),
       status,
       templateId,
       event,

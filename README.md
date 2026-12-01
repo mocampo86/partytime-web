@@ -16,11 +16,16 @@ npm run typecheck
 npm run build
 npm run preview
 npm run test
+npm run test:api
+npm run build:api
 ```
+
+The `api` commands require `npm --prefix api ci` first.
 
 ## Structure
 
 ```text
+api/          # Azure Functions RSVP API (TypeScript, Table Storage)
 public/        # Static hosting configuration and public files
 src/
 ├── assets/      # Approved media and brand assets
@@ -36,7 +41,7 @@ src/
 └── main.tsx
 ```
 
-The foundation intentionally avoids a backend, authentication, database, SSR, UI framework, CMS, analytics, and unnecessary deployment infrastructure. A minimal static-host navigation fallback is provided for future Azure Static Web Apps compatibility. The initial public language is Spanish; branding and final contact configuration will be supplied in later User Stories.
+The public website remains a static React application. RSVP persistence is isolated in the managed Azure Functions API under `api/`; no secrets or guest lists belong in the frontend. SSR, CMS, analytics and a general administration system remain intentionally out of scope. The initial public language is Spanish; branding and final contact configuration will be supplied in later User Stories.
 
 ## Digital invitations
 

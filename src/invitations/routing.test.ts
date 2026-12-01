@@ -31,6 +31,15 @@ describe('resolveInvitationRoute', () => {
     ).toEqual({ kind: 'demo', templateId: 'rose-gold' });
   });
 
+  it('resuelve la ruta administrativa antes de descartar el prefijo reservado', () => {
+    expect(
+      resolveInvitationRoute('/admin/rsvp', publishedSlugs, publishedSlugs, templateIds),
+    ).toEqual({ kind: 'admin' });
+    expect(
+      resolveInvitationRoute('/admin/otro', publishedSlugs, publishedSlugs, templateIds),
+    ).toEqual({ kind: 'not-found' });
+  });
+
   it('resuelve una invitación publicada sin distinguir mayúsculas', () => {
     expect(
       resolveInvitationRoute('/20261128-xvguada/', publishedSlugs, publishedSlugs, templateIds),

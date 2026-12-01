@@ -45,4 +45,12 @@ describe('App', () => {
   it('muestra 404 de invitación para el evento ficticio marcado como borrador', () => {
     expect(renderPath('/20261128-XVGuada')).toContain('Invitación no encontrada');
   });
+
+  it('reserva el panel administrativo de RSVP', () => {
+    const markup = renderPath('/admin/rsvp');
+
+    expect(markup).toContain('Confirmaciones de invitados');
+    expect(markup).toContain('Administración privada');
+    expect(renderPath('/admin')).toContain('Página no encontrada');
+  });
 });

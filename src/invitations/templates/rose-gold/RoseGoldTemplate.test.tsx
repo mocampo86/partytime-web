@@ -151,11 +151,29 @@ describe('RoseGoldTemplate', () => {
     expect(markup).toContain('rose-gold__hero');
   });
 
-  it('muestra RSVP solo para la demo después de deshabilitar la apertura', () => {
+  it('muestra RSVP simulado solo para la demo después de deshabilitar la apertura', () => {
     const invitation = getDemoInvitation();
 
     expect(renderWithoutOpening(invitation, true)).toContain('Confirmá tu asistencia');
     expect(renderWithoutOpening(invitation)).not.toContain('Confirmá tu asistencia');
+  });
+
+  it('muestra RSVP real solo en una invitación publicada con modo live', () => {
+    const invitation = getDemoInvitation({
+      status: 'published',
+      eventId: '11111111-1111-4111-8111-111111111111',
+      rsvp: {
+        mode: 'live',
+        title: 'Confirmá tu asistencia',
+        fields: ['name', 'attendance', 'companions', 'message'],
+        maxCompanions: 3,
+      },
+    });
+    const markup = renderWithoutOpening(invitation);
+
+    expect(markup).toContain('Confirmar asistencia');
+    expect(markup).toContain('Usaremos estos datos únicamente para organizar la asistencia');
+    expect(markup).not.toContain('Servicio simulado');
   });
 
   it('muestra un mensaje de agradecimiento para un evento pasado', () => {

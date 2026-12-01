@@ -1,0 +1,59 @@
+import { app, type HttpRequest, type InvocationContext } from '@azure/functions';
+import { createRuntimeDependencies, type ApiDependencies } from './dependencies.js';
+import {
+  handleDeleteAdminRsvp,
+  handleExportAdminRsvpsCsv,
+  handleListAdminEvents,
+  handleListAdminRsvps,
+  handleRetentionPurge,
+  handleSubmitRsvp,
+} from './handlers.js';
+
+let dependencies: ApiDependencies | undefined;
+
+function getDependencies() {
+  dependencies ??= createRuntimeDependencies();
+  return dependencies;
+}
+
+app.post('invitationsRsvp', {
+  authLevel: 'anonymous',
+  route: 'invitations/{eventId}/rsvp',
+  handler: (request: HttpRequest, context: InvocationContext) =>
+    handleSubmitRsvp(request, context, getDependencies()),
+});
+
+app.get('adminEvents', {
+  authLevel: 'anonymous',
+  route: 'admin/events',
+  handler: (request: HttpRequest, context: InvocationContext) =>
+    handleListAdminEvents(request, context, getDependencies()),
+});
+
+app.get('adminRsvps', {
+  authLevel: 'anonymous',
+  route: 'admin/events/{eventId}/rsvps',
+  handler: (request: HttpRequest, context: InvocationContext) =>
+    handleListAdminRsvps(request, context, getDependencies()),
+});
+
+app.get('adminRsvpsCsv', {
+  authLevel: 'anonymous',
+  route: 'admin/events/{eventId}/rsvps.csv',
+  handler: (request: HttpRequest, context: InvocationContext) =>
+    handleExportAdminRsvpsCsv(request, context, getDependencies()),
+});
+
+app.deleteRequest('adminRsvpDelete', {
+  authLevel: 'anonymous',
+  route: 'admin/events/{eventId}/rsvps/{responseId}',
+  handler: (request: HttpRequest, context: InvocationContext) =>
+    handleDeleteAdminRsvp(request, context, getDependencies()),
+});
+
+app.post('adminRetentionPurge', {
+  authLevel: 'anonymous',
+  route: 'admin/retention-purge',
+  handler: (request: HttpRequest, context: InvocationContext) =>
+    handleRetentionPurge(request, context, getDependencies()),
+});

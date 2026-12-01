@@ -34,6 +34,12 @@ export default function RoseGoldTemplate({ invitation, isDemo = false }: Invitat
   const hasEditorialNotes =
     (features.dressCode && Boolean(content?.dressCode)) ||
     (features.gifts && Boolean(content?.giftInfo));
+  const hasLiveRsvp =
+    !isDemo &&
+    features.rsvp &&
+    invitation.status === 'published' &&
+    invitation.rsvp?.mode === 'live' &&
+    Boolean(invitation.eventId);
 
   const contentSections = (
     <article className="rose-gold" style={themeStyles} aria-labelledby={titleId}>
@@ -131,7 +137,12 @@ export default function RoseGoldTemplate({ invitation, isDemo = false }: Invitat
       ) : null}
       {isDemo && features.rsvp ? (
         <div className="invitation-reveal">
-          <RSVPForm config={invitation.rsvp} />
+          <RSVPForm config={invitation.rsvp} mode="demo" />
+        </div>
+      ) : null}
+      {hasLiveRsvp ? (
+        <div className="invitation-reveal">
+          <RSVPForm config={invitation.rsvp} eventId={invitation.eventId} mode="live" />
         </div>
       ) : null}
 

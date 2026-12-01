@@ -7,8 +7,10 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
+    "build:api": "npm --prefix api run build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:api": "npm --prefix api test"
   },
   "dependencies": {
     "react": "19.3.0",
