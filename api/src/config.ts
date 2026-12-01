@@ -3,6 +3,8 @@ import { parseAdminAccessMap, type AdminAccessMap } from './auth.js';
 import { RSVP_LIMITS } from './contracts.js';
 
 export type RuntimeConfig = {
+  managedSwaIngress: boolean;
+  trustForwardedIp: boolean;
   tableName: string;
   rateLimitTableName: string;
   retentionDays: number;
@@ -40,6 +42,8 @@ function getPositiveInteger(
 
 export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
   return {
+    managedSwaIngress: env.RSVP_INGRESS === 'managed-swa',
+    trustForwardedIp: env.RSVP_INGRESS === 'managed-swa' && env.RSVP_TRUST_PROXY_IP === 'true',
     tableName: env.RSVP_TABLE_NAME?.trim() || 'Rsvps',
     rateLimitTableName: env.RSVP_RATE_LIMIT_TABLE_NAME?.trim() || 'RsvpRateLimits',
     retentionDays: getPositiveInteger(env, 'RSVP_RETENTION_DAYS', 395, 3_650),

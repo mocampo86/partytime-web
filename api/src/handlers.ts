@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
 import type { HttpRequest, InvocationContext } from '@azure/functions';
 import {
   authorizeAdmin,
@@ -76,18 +77,11 @@ function dependencyFailure(error: unknown): ApiFailure {
   return internalError;
 }
 
-function getClientIp(request: HttpRequest) {
-  const forwarded = request.headers
-    .get('x-forwarded-for')
-    ?.split(',')
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .at(-1);
-  return forwarded || 'local';
-}
-
-function rateLimitBucket(request: HttpRequest, eventId: string, secret: string) {
-  return hmacSha256Hex(secret, `${getClientIp(request)}:${eventId}`);
+function rateLimitBucket(request: HttpRequest, eventId: string, config: ApiDependencies['config']) {
+  const peer = config.trustForwardedIp && request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim();
+  const family = peer && !peer.includes('%') && isIP(peer);
+  const ip = peer && family ? (family === 6 ? new URL(`http://[${peer}]/`).hostname : peer) : 'shared';
+  return hmacSha256Hex(config.rateLimitSecret, `${ip}:${eventId}`);
 }
 
 function filterByAttendance(records: readonly RsvpRecord[], attendance: string | null) {
@@ -184,7 +178,8 @@ export async function handleSubmitRsvp(
     if (isApiFailure(idempotencyKey)) return errorResponse(idempotencyKey);
 
     const rateLimit = await dependencies.store.hitRateLimit(
-      rateLimitBucket(request, event.id, dependencies.config.rateLimitSecret),
+      event.id,
+      rateLimitBucket(request, event.id, dependencies.config),
       dependencies.config.rateLimitWindowSeconds,
       dependencies.config.rateLimitMaxRequests,
       dependencies.now(),
@@ -268,7 +263,7 @@ export async function handleListAdminEvents(
   dependencies: ApiDependencies,
 ) {
   try {
-    const authorization = authorizeAdmin(request, dependencies.config.adminAccessMap);
+    const authorization = authorizeAdmin(request, dependencies.config);
     if (!authorization.ok) return errorResponse(authorization.failure);
     const allowedEventIds = new Set(authorization.eventIds);
     const events = dependencies.events
@@ -287,7 +282,7 @@ export async function handleListAdminRsvps(
   dependencies: ApiDependencies,
 ) {
   try {
-    const authorization = authorizeAdmin(request, dependencies.config.adminAccessMap);
+    const authorization = authorizeAdmin(request, dependencies.config);
     if (!authorization.ok) return errorResponse(authorization.failure);
     const event = getAuthorizedEventOrFailure(
       request.params.eventId,
@@ -329,7 +324,7 @@ export async function handleExportAdminRsvpsCsv(
   dependencies: ApiDependencies,
 ) {
   try {
-    const authorization = authorizeAdmin(request, dependencies.config.adminAccessMap);
+    const authorization = authorizeAdmin(request, dependencies.config);
     if (!authorization.ok) return errorResponse(authorization.failure);
     const event = getAuthorizedEventOrFailure(
       request.params.eventId,
@@ -359,7 +354,7 @@ export async function handleDeleteAdminRsvp(
   dependencies: ApiDependencies,
 ) {
   try {
-    const authorization = authorizeAdmin(request, dependencies.config.adminAccessMap);
+    const authorization = authorizeAdmin(request, dependencies.config);
     if (!authorization.ok) return errorResponse(authorization.failure);
     const event = getAuthorizedEventOrFailure(
       request.params.eventId,
@@ -385,7 +380,7 @@ export async function handleRetentionPurge(
   dependencies: ApiDependencies,
 ) {
   try {
-    const authorization = authorizeAdmin(request, dependencies.config.adminAccessMap);
+    const authorization = authorizeAdmin(request, dependencies.config);
     if (!authorization.ok) return errorResponse(authorization.failure);
     const removed = await dependencies.store.purgeExpired(
       authorization.eventIds,
@@ -401,6 +396,8 @@ export async function handleRetentionPurge(
 export function createTestDependencies(overrides: Partial<ApiDependencies>): ApiDependencies {
   return {
     config: {
+      managedSwaIngress: false,
+      trustForwardedIp: false,
       tableName: 'Rsvps',
       rateLimitTableName: 'RsvpRateLimits',
       retentionDays: 365,

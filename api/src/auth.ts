@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { RuntimeConfig } from './config.js';
 import type { ApiFailure } from './contracts.js';
 
 export type ClientPrincipal = {
@@ -48,6 +49,7 @@ export function parseClientPrincipalHeader(headerValue: string | null): ClientPr
     if (
       typeof candidate.identityProvider !== 'string' ||
       typeof candidate.userId !== 'string' ||
+      !candidate.userId.trim() ||
       candidate.userId.length > 128 ||
       !Array.isArray(candidate.userRoles) ||
       candidate.userRoles.some((role) => typeof role !== 'string')
@@ -102,10 +104,12 @@ export function parseAdminAccessMap(value: string | undefined): AdminAccessMap {
 
 export function authorizeAdmin(
   request: { headers: Headers },
-  accessMap: AdminAccessMap,
+  config: Pick<RuntimeConfig, 'managedSwaIngress' | 'adminAccessMap'>,
 ): AuthorizationResult {
+  // The principal is injected by managed SWA, not a signed token for direct HTTP access.
+  if (!config.managedSwaIngress) return { ok: false, failure: forbidden() };
   const principal = getClientPrincipal(request);
-  if (!principal || principal.identityProvider !== 'aad') {
+  if (!principal || principal.identityProvider !== 'aad' || !principal.roles.includes('authenticated')) {
     return { ok: false, failure: unauthorized() };
   }
 
@@ -114,8 +118,9 @@ export function authorizeAdmin(
   }
 
   const normalizedUserId = principal.userId.toLowerCase();
-  const eventIds =
-    accessMap[normalizedUserId] ?? accessMap[sha256Hex(normalizedUserId)] ?? [];
+  const accessMap = config.adminAccessMap;
+  const key = Object.hasOwn(accessMap, normalizedUserId) ? normalizedUserId : sha256Hex(normalizedUserId);
+  const eventIds = Object.hasOwn(accessMap, key) ? accessMap[key]! : [];
   return { ok: true, principal, eventIds };
 }
 

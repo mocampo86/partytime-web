@@ -53,6 +53,8 @@ export function testDependencies(
     events,
     store: new InMemoryRsvpStore(),
     config: {
+      managedSwaIngress: true,
+      trustForwardedIp: true,
       tableName: 'Rsvps',
       rateLimitTableName: 'RsvpRateLimits',
       retentionDays: 365,

@@ -21,6 +21,7 @@ type IdempotencyEntity = TableEntity<{
   responseId: string;
   requestHash: string;
   createdAt: string;
+  expiresAt: string;
 }>;
 
 type RateLimitEntity = TableEntity<{
@@ -99,6 +100,7 @@ export class AzureTableRsvpStore implements RsvpStore {
       responseId: record.id,
       requestHash,
       createdAt: record.createdAt,
+      expiresAt: record.expiresAt,
     };
 
     try {
@@ -154,15 +156,20 @@ export class AzureTableRsvpStore implements RsvpStore {
     let removed = 0;
     for (const eventId of eventIds) {
       const escapedEventId = escapeODataString(eventId);
-      const entities = this.rsvpTable.listEntities<RsvpEntity>({
-        queryOptions: {
-          filter: `PartitionKey eq '${escapedEventId}' and kind eq 'rsvp'`,
-        },
-      });
-      for await (const entity of entities) {
-        if (new Date(entity.expiresAt) <= now) {
-          await this.rsvpTable.deleteEntity(entity.partitionKey, entity.rowKey);
-          removed += 1;
+      for (const table of [this.rsvpTable, this.rateLimitTable]) {
+        const entities = table.listEntities<TableEntity<{ kind?: string }>>({
+          queryOptions: {
+            filter: `PartitionKey eq '${escapedEventId}' and expiresAt le '${now.toISOString()}'`,
+            select: ['PartitionKey', 'RowKey', 'kind'],
+          },
+        });
+        for await (const entity of entities) {
+          try {
+            await table.deleteEntity(entity.partitionKey, entity.rowKey, { etag: entity.etag });
+            if (entity.kind === 'rsvp') removed += 1;
+          } catch (error) {
+            if (!isStatus(error, 404) && !isStatus(error, 412)) throw error;
+          }
         }
       }
     }
@@ -170,6 +177,7 @@ export class AzureTableRsvpStore implements RsvpStore {
   }
 
   async hitRateLimit(
+    eventId: string,
     bucketKey: string,
     windowSeconds: number,
     maxRequests: number,
@@ -179,18 +187,19 @@ export class AzureTableRsvpStore implements RsvpStore {
     const windowStartedAt = new Date(
       Math.floor(now.getTime() / (windowSeconds * 1_000)) * windowSeconds * 1_000,
     ).toISOString();
-    const rowKey = String(Math.floor(now.getTime() / (windowSeconds * 1_000)));
+    const rowKey = `${bucketKey}_${windowStartedAt}`;
+    const expiresAt = new Date(Date.parse(windowStartedAt) + windowSeconds * 1_000).toISOString();
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const current = await this.rateLimitTable.getEntity<RateLimitEntity>(bucketKey, rowKey);
+        const current = await this.rateLimitTable.getEntity<RateLimitEntity>(eventId, rowKey);
         const count = Number(current.count ?? 0);
         if (count >= maxRequests) {
           return { allowed: false, retryAfterSeconds: this.retryAfter(now, windowSeconds) };
         }
         await this.rateLimitTable.updateEntity(
           {
-            partitionKey: bucketKey,
+            partitionKey: eventId,
             rowKey,
             count: count + 1,
             windowStartedAt,
@@ -203,10 +212,11 @@ export class AzureTableRsvpStore implements RsvpStore {
         if (isStatus(error, 404)) {
           try {
             await this.rateLimitTable.createEntity({
-              partitionKey: bucketKey,
+              partitionKey: eventId,
               rowKey,
               count: 1,
               windowStartedAt,
+              expiresAt,
             });
             return { allowed: true };
           } catch (createError) {

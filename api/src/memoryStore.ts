@@ -16,7 +16,7 @@ type StoredEntity = Record<string, unknown> & {
 
 export class InMemoryRsvpStore implements RsvpStore {
   private readonly entities = new Map<string, StoredEntity>();
-  private readonly rateLimits = new Map<string, number>();
+  private readonly rateLimits = new Map<string, { eventId: string; count: number; expiresAt: number }>();
   failNextOperation = false;
 
   private key(partitionKey: string, rowKey: string) {
@@ -64,6 +64,7 @@ export class InMemoryRsvpStore implements RsvpStore {
       responseId: record.id,
       requestHash,
       createdAt: record.createdAt,
+      expiresAt: record.expiresAt,
     };
     this.entities.set(this.key(responseEntity.partitionKey, responseEntity.rowKey), responseEntity);
     this.entities.set(
@@ -90,19 +91,22 @@ export class InMemoryRsvpStore implements RsvpStore {
     let removed = 0;
     for (const [key, entity] of this.entities) {
       if (
-        entity.kind === 'rsvp' &&
         eventIds.includes(entity.partitionKey) &&
         typeof entity.expiresAt === 'string' &&
         new Date(entity.expiresAt) <= now
       ) {
         this.entities.delete(key);
-        removed += 1;
+        if (entity.kind === 'rsvp') removed += 1;
       }
+    }
+    for (const [key, bucket] of this.rateLimits) {
+      if (eventIds.includes(bucket.eventId) && bucket.expiresAt <= now.getTime()) this.rateLimits.delete(key);
     }
     return removed;
   }
 
   async hitRateLimit(
+    eventId: string,
     bucketKey: string,
     windowSeconds: number,
     maxRequests: number,
@@ -110,9 +114,9 @@ export class InMemoryRsvpStore implements RsvpStore {
   ): Promise<RateLimitResult> {
     this.failIfRequested();
     const windowId = Math.floor(now.getTime() / (windowSeconds * 1_000));
-    const key = `${bucketKey}:${windowId}`;
-    const count = (this.rateLimits.get(key) ?? 0) + 1;
-    this.rateLimits.set(key, count);
+    const key = `${eventId}:${bucketKey}:${windowId}`;
+    const count = (this.rateLimits.get(key)?.count ?? 0) + 1;
+    this.rateLimits.set(key, { eventId, count, expiresAt: (windowId + 1) * windowSeconds * 1_000 });
     return count <= maxRequests
       ? { allowed: true }
       : { allowed: false, retryAfterSeconds: windowSeconds };

@@ -21,6 +21,25 @@ Se eligió esta arquitectura porque:
 
 La suscripción Azure disponible durante la implementación no contiene una Static Web App vinculada a `mocampo86/partytime-web`. No se aprovisionó ni se modificó ningún recurso. La persistencia productiva debe verificarse solo después de identificar/configurar la Static Web App y la cuenta de almacenamiento correctas.
 
+## CI sin despliegue y activación posterior
+
+Los PR a `main` ejecutan `Validar PartyTime`: instala ambos lockfiles con Node 22, corre pruebas, tipos y builds sin secretos ni acceso a Azure. El workflow de producción solo se ejecuta al hacer push a `main` y mantiene `api_location: ""`: publica el frontend, no `api/`. No hay creación ni cierre automático de previews. Si hay protección de rama, el mantenedor debe verificar que el check requerido sea `validate`, no el antiguo deploy de preview.
+
+La ejecución `46640601662` reportó el límite de entornos de staging. Reintentar ese despliegue no libera capacidad. Para investigarlo:
+
+1. Identificar en modo lectura la suscripción, grupo y SWA vinculados a este repo/rama. En **Environments** del recurso, listar producción y previews; contrastar PR, último despliegue, propietario y uso actual con GitHub.
+2. Comparar el inventario con la cuota del plan. No inferir que un entorno es descartable solo por su antigüedad ni cerrar PR para liberar espacio. Si no hay identificación inequívoca, detenerse.
+3. Preferir un staging aislado ya autorizado. Si hace falta liberar capacidad, el propietario debe confirmar que un preview concreto ya no se usa y aprobar por separado su retiro manual; nunca elegir producción. Volver a comprobar inventario y cuota. Un cambio de plan requiere aprobación de costo.
+
+**Activación en dos pasos, fuera de este PR:** primero configurar un staging aprobado con almacenamiento, settings y asignaciones de prueba aislados; probar allí una copia del sitio con un evento ficticio. En el bloque `with` de la acción `Azure/static-web-apps-deploy@v1`, el cambio exacto para desplegar el backend es reemplazar `api_location: ""` por:
+
+```yaml
+api_location: "api"
+api_build_command: "npm ci && npm run build"
+```
+
+En staging verificar por el origen SWA el envío, reintento simultáneo, persistencia, login Entra, 401/403, aislamiento entre dos eventos, CSV, borrado y purga. Solo después de esa prueba integral y aprobación del responsable, proponer ese mismo cambio en `.github/workflows/azure-static-web-apps-polite-ground-0500b3510.yml` con los settings de producción preparados. No publicar un evento real antes de completar ambos pasos.
+
 ## Modelo de datos
 
 Todos los registros usan el `eventId` interno UUID como `PartitionKey`, por lo que no se mezclan respuestas de distintos eventos y las escrituras pueden ser transaccionales dentro de la partición.
@@ -28,7 +47,7 @@ Todos los registros usan el `eventId` interno UUID como `PartitionKey`, por lo q
 Entidades en `Rsvps`:
 
 - `rsvp_<responseId>`: `id`, `eventId`, `guestName`, `attendance` (`yes`/`no`), `companions`, `message`, `createdAt`, `status`, `expiresAt`.
-- `idem_<idempotencyKey>`: referencia al `responseId` creado originalmente y hash SHA-256 del contenido validado.
+- `idem_<idempotencyKey>`: referencia al `responseId`, hash SHA-256 del contenido validado y el mismo `expiresAt` que la respuesta.
 
 `RsvpRateLimits` guarda conteos por ventana usando una clave HMAC-SHA256 de IP + evento. La IP nunca se almacena en texto claro.
 
@@ -114,11 +133,15 @@ El evento de ejemplo actual permanece en borrador y con `rsvp.mode: "demo"`; nin
 
 1. Completar la configuración de Azure y los secretos.
 2. Agregar `eventId` UUID al JSON público y al catálogo privado.
-3. Cambiar `status` a `published` y `rsvp.mode` a `live`.
+3. Cambiar `status` a `published` y `rsvp.mode` a `live` solo en la copia aislada de staging para la prueba.
 4. Ejecutar `npm test`, `npm run build`, `npm run test:api` y `npm run build:api`.
 5. Probar en un entorno staging de Static Web Apps antes de publicar en producción.
 
 ## Seguridad y autenticación
+
+`x-ms-client-principal` es Base64, no una firma. La garantía de origen la da **exclusivamente el ingreso administrado de SWA**, que autentica e inyecta el principal; ni `Origin`, ni `Host`, ni una cabecera aportada por el cliente prueban su procedencia. La API rechaza toda administración por defecto. Configurar `RSVP_INGRESS=managed-swa` solo después de verificar que las Functions son administradas, no tienen entrada pública directa y que SWA controla las cabeceras. Este setting declara la topología; no autentica un proxy. No usarlo en Functions independientes o proxies no verificados. En local, solo habilitarlo en loopback con datos ficticios. La página de login es pública; ningún dato se embebe en ella.
+
+Por defecto las confirmaciones comparten un cupo por evento. Para habilitar cupos por IP, comprobar en staging con clientes conocidos que el proxy sobrescribe o agrega **al final** de `X-Forwarded-For` la dirección del cliente sin puerto y sin saltos intermedios variables. No registrar IP ni cabeceras completas. Solo entonces activar `RSVP_TRUST_PROXY_IP=true`. El código toma una única IP literal del último salto, normaliza IPv6 e ignora el prefijo; si falta, es ambigua o inválida, usa el cupo compartido. Si cambia el proxy, desactivar y verificar nuevamente. NAT o un proxy compartido pueden limitar a varios invitados a la vez.
 
 El rol se llama `rsvp_admin` porque los roles personalizados de Static Web Apps solo admiten letras, números y `_`.
 
@@ -151,6 +174,8 @@ Crear una copia de `api/local.settings.example.json` como `api/local.settings.js
 | `RSVP_RATE_LIMIT_WINDOW_SECONDS` | Predeterminado `60`. |
 | `RSVP_RATE_LIMIT_MAX_REQUESTS` | Predeterminado `5`. |
 | `RSVP_ADMIN_EVENT_ACCESS_JSON` | Matriz privada `userId -> [eventId]`. |
+| `RSVP_INGRESS` | Sin valor: administración bloqueada. `managed-swa` solo para el ingreso verificado. |
+| `RSVP_TRUST_PROXY_IP` | Predeterminado desactivado; requiere `managed-swa` y verificar la topología. |
 | `RSVP_RETENTION_DAYS` | Días hasta `expiresAt`. Predeterminado `395`. |
 
 `api/local.settings.json` está excluido por `.gitignore`.
@@ -209,7 +234,8 @@ La UI Vite no incluye proxy a Functions. Para una prueba local integral se puede
 - El formulario informa que los datos se usan para organizar la asistencia.
 - Los logs de errores solo incluyen tipo de error/operación, nunca nombre, mensaje, payload, IP ni clave de idempotencia.
 - La lista no es pública y la administración está restringida por Entra + rol + evento.
-- `DELETE` elimina una confirmación concreta. `retention-purge` elimina respuestas cuyo `expiresAt` venció y conserva marcadores técnicos de idempotencia sin datos personales.
+- `DELETE` elimina la respuesta. El marcador evita recrearla con un reintento hasta su vencimiento y purga. Respuesta y marcador vencen al mismo tiempo (`RSVP_RETENTION_DAYS`); una vez purgados, la clave puede volver a usarse. Los buckets se particionan por evento, no guardan la IP y vencen al final de su ventana.
+- Table Storage no elimina estas filas por sí solo. Asignar un responsable por evento para ejecutar diariamente `POST /api/admin/retention-purge` y tras el cierre del evento, antes de retirar su asignación. Se recorren solo sus particiones y se borran filas vencidas en ambas tablas; `removed` cuenta solo respuestas. Registrar fecha, resultado y errores sin datos personales; repetir si hay interrupciones y comprobar que no quedan vencidas. Hasta la ejecución física los datos persisten. Si existieran datos piloto previos sin `expiresAt` o buckets con la partición antigua, inventariarlos y acordar una limpieza manual separada: esta purga no los elimina.
 - Las Functions administradas no admiten timer triggers; la purga se ejecuta manualmente hasta aprobar un mecanismo programado externo (por ejemplo una Function separada o una tarea operativa autorizada).
 
 Antes del uso con invitados reales en Uruguay, revisar la Ley 18.331 de Protección de Datos Personales, la normativa de la URCDP, el aviso de privacidad, responsable/encargado, plazos de retención y canales de ejercicio de derechos. Este documento no declara cumplimiento legal automático.

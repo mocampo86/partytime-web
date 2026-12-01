@@ -19,6 +19,7 @@ export interface RsvpStore {
   deleteRsvp(eventId: string, responseId: string): Promise<boolean>;
   purgeExpired(eventIds: readonly string[], now: Date): Promise<number>;
   hitRateLimit(
+    eventId: string,
     bucketKey: string,
     windowSeconds: number,
     maxRequests: number,
