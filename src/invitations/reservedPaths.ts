@@ -1,4 +1,5 @@
 const reservedInvitationSlugs = new Set([
+  'admin',
   'assets',
   'contacto',
   'consultar-disponibilidad',
@@ -17,6 +18,8 @@ export function isReservedInvitationPath(pathname: string) {
 
   return (
     normalizedPath === '/' ||
+    normalizedPath === '/admin' ||
+    normalizedPath.startsWith('/admin/') ||
     normalizedPath === '/contacto' ||
     normalizedPath === '/consultar-disponibilidad' ||
     normalizedPath === '/invitaciones' ||

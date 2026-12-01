@@ -23,6 +23,17 @@ Las rutas existentes (`/`, `/contacto`, `/consultar-disponibilidad`, `/servicios
 7. Versionar los assets locales en `public/assets/invitations/<template>/` y referenciarlos con rutas que comiencen en `/`.
 8. Publicar con `"status": "published"`. Para retirarla, usar `"draft"` o eliminar el JSON.
 
+## RSVP
+
+Las demos usan `rsvp.mode: "demo"` y muestran la experiencia sin guardar información. Una invitación publicada solo puede usar RSVP cuando exista una integración real validada:
+
+- Agregar `eventId` UUID interno al JSON.
+- Usar `rsvp.mode: "live"`, `fields` con `name` y `attendance`, y `maxCompanions` entre 0 y 10.
+- Registrar la misma entrada autorizada en el catálogo privado de `api/src/eventCatalog.ts`.
+- Mantener `status: "draft"` hasta completar la configuración de Azure descrita en `docs/rsvp.md`.
+
+El validador rechaza `features.rsvp` en invitaciones publicadas sin esos datos para evitar formularios falsos. La administración queda en `/admin/rsvp` y requiere Microsoft Entra + rol `rsvp_admin` + autorización por evento.
+
 La carga usa `import.meta.glob`, por lo que no hay que registrar el archivo en otro índice. Las demos están aisladas en `src/data/invitations/demos/`; nunca reutilizan eventos publicados. `parseInvitation` valida campos obligatorios, formato de fecha, estado, template, features y URLs antes de aceptar el evento.
 
 ### Probar localmente

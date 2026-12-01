@@ -126,17 +126,59 @@ describe('parseInvitation', () => {
     expect(result.errors).toContain('Las invitaciones publicadas requieren event.venueName.');
   });
 
-  it('rechaza el RSVP simulado en invitaciones publicadas', () => {
+  it('rechaza RSVP en invitaciones publicadas sin configuración live completa', () => {
     const result = parseInvitation({
       ...validInvitation,
       features: { ...validInvitation.features, rsvp: true },
-      rsvp: { title: 'Confirmá tu asistencia' },
+      rsvp: { mode: 'demo', title: 'Confirmá tu asistencia' },
     });
 
     expect(result.invitation).toBeUndefined();
     expect(result.errors).toContain(
-      'Las invitaciones publicadas no pueden habilitar el RSVP simulado.',
+      'Las invitaciones publicadas con RSVP requieren un eventId UUID.',
     );
+    expect(result.errors).toContain(
+      'Las invitaciones publicadas solo pueden habilitar RSVP con rsvp.mode "live".',
+    );
+    expect(result.errors).toContain(
+      'Las invitaciones publicadas con RSVP requieren rsvp.maxCompanions.',
+    );
+  });
+
+  it('acepta una invitación publicada preparada para RSVP real', () => {
+    const result = parseInvitation({
+      ...validInvitation,
+      eventId: '11111111-1111-4111-8111-111111111111',
+      features: { ...validInvitation.features, rsvp: true },
+      rsvp: {
+        mode: 'live',
+        title: 'Confirmá tu asistencia',
+        fields: ['name', 'attendance', 'companions', 'message'],
+        maxCompanions: 3,
+      },
+    });
+
+    expect(result.errors).toEqual([]);
+    expect(result.invitation).toMatchObject({
+      eventId: '11111111-1111-4111-8111-111111111111',
+      rsvp: { mode: 'live', maxCompanions: 3 },
+    });
+  });
+
+  it('exige nombre y asistencia para RSVP live', () => {
+    const result = parseInvitation({
+      ...validInvitation,
+      eventId: '11111111-1111-4111-8111-111111111111',
+      features: { ...validInvitation.features, rsvp: true },
+      rsvp: {
+        mode: 'live',
+        fields: ['companions', 'message'],
+        maxCompanions: 3,
+      },
+    });
+
+    expect(result.invitation).toBeUndefined();
+    expect(result.errors).toContain('rsvp.fields live debe incluir name y attendance.');
   });
 
   it('acepta offsets reales y rechaza offsets fuera del rango ISO', () => {
@@ -159,6 +201,10 @@ describe('parseInvitation', () => {
     const result = parseInvitation({ ...validInvitation, slug: 'contacto' });
     expect(result.invitation).toBeUndefined();
     expect(result.errors).toContain('slug "contacto" entra en conflicto con una ruta reservada.');
+
+    const adminResult = parseInvitation({ ...validInvitation, slug: 'admin' });
+    expect(adminResult.invitation).toBeUndefined();
+    expect(adminResult.errors).toContain('slug "admin" entra en conflicto con una ruta reservada.');
   });
 
   it('rechaza datos obligatorios inválidos', () => {

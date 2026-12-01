@@ -1,0 +1,13 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FUNCTIONS_WORKER_RUNTIME": "node",
+    "AZURE_TABLES_CONNECTION_STRING": "UseDevelopmentStorage=true",
+    "RSVP_TABLE_NAME": "Rsvps",
+    "RSVP_RATE_LIMIT_TABLE_NAME": "RsvpRateLimits",
+    "RSVP_RATE_LIMIT_SECRET": "replace-with-a-long-random-secret",
+    "RSVP_ADMIN_EVENT_ACCESS_JSON": "{\"entra-object-id\":[\"event-uuid\"]}",
+    "RSVP_RETENTION_DAYS": "395"
+  }
+}

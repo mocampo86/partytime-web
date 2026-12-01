@@ -78,6 +78,7 @@
     "unavailableLabel": "La música de esta demostración estará disponible cuando se cargue el archivo final."
   },
   "rsvp": {
+    "mode": "demo",
     "title": "Confirmá tu asistencia",
     "description": "Demostración visual: las respuestas no se guardan ni se envían.",
     "deadline": "2026-12-20",

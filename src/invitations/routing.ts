@@ -2,6 +2,7 @@ import { isReservedInvitationPath } from './reservedPaths';
 
 export type InvitationRoute =
   | { kind: 'catalog' }
+  | { kind: 'admin' }
   | { kind: 'demo'; templateId: string }
   | { kind: 'invitation'; slug: string }
   | { kind: 'invitation-not-found' }
@@ -27,6 +28,10 @@ export function resolveInvitationRoute(
 
   if (normalizedPath === '/invitaciones') {
     return { kind: 'catalog' };
+  }
+
+  if (normalizedPath === '/admin/rsvp') {
+    return { kind: 'admin' };
   }
 
   const demoMatch = normalizedPath.match(/^\/invitaciones\/demo\/([^/]+)$/);

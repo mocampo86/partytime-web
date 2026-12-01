@@ -7,6 +7,7 @@ import { resolveInvitationRoute } from './invitations/routing';
 import { getInvitationTemplate } from './invitations/templates/registry';
 import { invitationTemplateIds } from './invitations/templates/templateIds';
 import { SiteLayout } from './layouts/SiteLayout';
+import { AdminRsvpPage } from './pages/AdminRsvpPage';
 import { AvailabilityPage } from './pages/AvailabilityPage';
 import { ContactPage } from './pages/ContactPage';
 import { InvitationDemoPage } from './pages/InvitationDemoPage';
@@ -54,6 +55,12 @@ const catalogMetadata: PageMetadata = {
   openGraphDescription:
     'Descubrí templates premium para transformar la información de tu evento en una experiencia digital memorable.',
   openGraphImage: '/assets/invitations/rose-gold/social-preview-1200x630.webp',
+};
+
+const adminMetadata: PageMetadata = {
+  title: 'Administración de invitados | PartyTime',
+  description: 'Administración privada de confirmaciones de asistencia.',
+  robots: 'noindex, nofollow',
 };
 
 const invitationNotFoundMetadata: PageMetadata = {
@@ -106,9 +113,11 @@ export default function App() {
       ? contactMetadata
       : isAvailabilityPage
         ? availabilityMetadata
-        : invitationRoute.kind === 'catalog'
-          ? catalogMetadata
-          : invitationRoute.kind === 'demo' && demoTemplate
+        : invitationRoute.kind === 'admin'
+          ? adminMetadata
+          : invitationRoute.kind === 'catalog'
+            ? catalogMetadata
+            : invitationRoute.kind === 'demo' && demoTemplate
             ? {
                 title: `Demo ${demoTemplate.name} | Invitaciones PartyTime`,
                 description: `Demostración del template ${demoTemplate.name} con datos ficticios.`,
@@ -135,6 +144,10 @@ export default function App() {
                   : notFoundMetadata;
 
   usePageMetadata(metadata);
+
+  if (invitationRoute.kind === 'admin') {
+    return <AdminRsvpPage />;
+  }
 
   if (invitationRoute.kind === 'demo' && demoTemplate) {
     return <InvitationDemoPage templateId={demoTemplate.id} />;
