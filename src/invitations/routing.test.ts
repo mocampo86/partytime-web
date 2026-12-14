@@ -5,6 +5,13 @@ const publishedSlugs = ['20261128-XVGuada'];
 const templateIds = ['rose-gold'];
 
 describe('resolveInvitationRoute', () => {
+  it('publica el piloto solo en su ruta aislada', () => {
+    const slug = 'prueba-rsvp';
+    const route = `/invitaciones/${slug}`;
+    expect(resolveInvitationRoute(route, [slug], [slug], templateIds)).toEqual({ kind: 'invitation', slug });
+    expect(resolveInvitationRoute(route, [slug], [], templateIds).kind).toBe('not-found');
+    expect(resolveInvitationRoute(`/${slug}`, [slug], [slug], templateIds).kind).toBe('not-found');
+  });
   it('mantiene la precedencia de todas las rutas y recursos reservados', () => {
     [
       '/',

@@ -228,13 +228,14 @@ describe('parseInvitation', () => {
 describe('carga de configuraciones', () => {
   it('mantiene el evento ficticio como borrador no publicado', () => {
     expect(invalidInvitations).toEqual([]);
-    expect(invitations).toHaveLength(1);
-    expect(invitations[0].invitation.status).toBe('draft');
+    expect(invitations.find(({ invitation }) => invitation.slug === '20261128-XVGuada')?.invitation.status).toBe('draft');
+    expect(getInvitationBySlug('prueba-rsvp')?.invitation.rsvp?.mode).toBe('live');
     expect(getInvitationBySlug('20261128-XVGuada')).toBeUndefined();
   });
 
   it('mantiene las demos aisladas de invitaciones publicadas', () => {
     expect(demoInvitations).toHaveLength(1);
+    expect(getDemoInvitationByTemplateId('rose-gold')?.invitation.rsvp?.mode).toBe('demo');
     expect(getDemoInvitationByTemplateId('rose-gold')?.invitation.slug).toBe('demo-rose-gold');
     expect(invitations.some(({ invitation }) => invitation.slug === 'demo-rose-gold')).toBe(false);
   });

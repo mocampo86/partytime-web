@@ -1,6 +1,6 @@
 # RSVP real para invitaciones digitales
 
-Este PR prepara confirmaciones de asistencia persistentes mediante Azure Functions administradas por Azure Static Web Apps y Azure Table Storage. Las demos de templates siguen siendo simuladas y nunca llaman a la API.
+Solo `/invitaciones/prueba-rsvp` admite confirmaciones persistentes. Es una prueba pública para datos ficticios, no una invitación comercial. La demo `/invitaciones/demo/rose-gold` sigue siendo simulada y nunca llama a la API.
 
 ## Arquitectura
 
@@ -19,26 +19,13 @@ Se eligió esta arquitectura porque:
 - `/api` queda bajo el mismo origen, por lo que no se habilita CORS público adicional.
 - Las credenciales quedan únicamente en configuración del servicio; el frontend no recibe secretos.
 
-La suscripción Azure disponible durante la implementación no contiene una Static Web App vinculada a `mocampo86/partytime-web`. No se aprovisionó ni se modificó ningún recurso. La persistencia productiva debe verificarse solo después de identificar/configurar la Static Web App y la cuenta de almacenamiento correctas.
+Infraestructura configurada por el responsable: `stapp-partyweb-web-prod-br-01` (Free), grupo `rg-partyweb-prod-01`, dominio `https://www.partytimeuy.com` y Storage `stpartywebprod01` (LRS). El PR no modifica recursos ni variables.
 
-## CI sin despliegue y activación posterior
+## Revisión y despliegue
 
-Los PR a `main` ejecutan `Validar PartyTime`: instala ambos lockfiles con Node 22, corre pruebas, tipos y builds sin secretos ni acceso a Azure. El workflow de producción solo se ejecuta al hacer push a `main` y mantiene `api_location: ""`: publica el frontend, no `api/`. No hay creación ni cierre automático de previews. Si hay protección de rama, el mantenedor debe verificar que el check requerido sea `validate`, no el antiguo deploy de preview.
+Los PR a `main` ejecutan `Validar PartyTime`: instala ambos lockfiles con Node 22 y corre pruebas, tipos y builds sin secretos ni acceso a Azure. No hay previews ni despliegue al abrir el PR. Solo un push a `main` publica el frontend y las Functions de `api/`. Esperar revisión y aprobación antes del merge.
 
-La ejecución `46640601662` reportó el límite de entornos de staging. Reintentar ese despliegue no libera capacidad. Para investigarlo:
-
-1. Identificar en modo lectura la suscripción, grupo y SWA vinculados a este repo/rama. En **Environments** del recurso, listar producción y previews; contrastar PR, último despliegue, propietario y uso actual con GitHub.
-2. Comparar el inventario con la cuota del plan. No inferir que un entorno es descartable solo por su antigüedad ni cerrar PR para liberar espacio. Si no hay identificación inequívoca, detenerse.
-3. Preferir un staging aislado ya autorizado. Si hace falta liberar capacidad, el propietario debe confirmar que un preview concreto ya no se usa y aprobar por separado su retiro manual; nunca elegir producción. Volver a comprobar inventario y cuota. Un cambio de plan requiere aprobación de costo.
-
-**Activación en dos pasos, fuera de este PR:** primero configurar un staging aprobado con almacenamiento, settings y asignaciones de prueba aislados; probar allí una copia del sitio con un evento ficticio. En el bloque `with` de la acción `Azure/static-web-apps-deploy@v1`, el cambio exacto para desplegar el backend es reemplazar `api_location: ""` por:
-
-```yaml
-api_location: "api"
-api_build_command: "npm ci && npm run build"
-```
-
-En staging verificar por el origen SWA el envío, reintento simultáneo, persistencia, login Entra, 401/403, aislamiento entre dos eventos, CSV, borrado y purga. Solo después de esa prueba integral y aprobación del responsable, proponer ese mismo cambio en `.github/workflows/azure-static-web-apps-polite-ground-0500b3510.yml` con los settings de producción preparados. No publicar un evento real antes de completar ambos pasos.
+Antes del merge, comprobar en modo lectura la vinculación repo/rama/SWA y que las dos tablas configuradas existan en la cuenta indicada. El backend no las crea. Verificar también la asignación del UUID del piloto al administrador; el rol por sí solo no asigna eventos. Si falta una precondición, informar al responsable sin editar Azure ni exponer valores privados.
 
 ## Modelo de datos
 
@@ -129,13 +116,7 @@ Agregar la entrada correspondiente en `api/src/eventCatalog.ts`:
 }
 ```
 
-El evento de ejemplo actual permanece en borrador y con `rsvp.mode: "demo"`; ninguna invitación publicada queda habilitada por este PR. Para activar RSVP real:
-
-1. Completar la configuración de Azure y los secretos.
-2. Agregar `eventId` UUID al JSON público y al catálogo privado.
-3. Cambiar `status` a `published` y `rsvp.mode` a `live` solo en la copia aislada de staging para la prueba.
-4. Ejecutar `npm test`, `npm run build`, `npm run test:api` y `npm run build:api`.
-5. Probar en un entorno staging de Static Web Apps antes de publicar en producción.
+El ejemplo de esquema anterior no es una asignación. El único evento habilitado es `prueba-rsvp`, UUID **`1946e149-1451-41aa-9995-dac3c0f5fcc9`**. El catálogo comercial no lo enlaza y no se incluye en sitemap. `noindex, nofollow` desalienta la indexación; no restringe el acceso al formulario. El evento XV anterior sigue en borrador.
 
 ## Seguridad y autenticación
 
@@ -149,14 +130,12 @@ Configuración requerida fuera del repositorio:
 
 - En Static Web Apps, ir a **Role management** y crear invitaciones con rol `rsvp_admin` para cuentas Microsoft Entra autorizadas.
 - GitHub queda bloqueado como proveedor de login mediante `/.auth/login/github -> 404` en `staticwebapp.config.json`.
-- `RSVP_ADMIN_EVENT_ACCESS_JSON` debe mapear el `userId` del principal (`claimsPrincipalData.userId`) a los UUID de evento autorizados.
+- `RSVP_ADMIN_EVENT_ACCESS_JSON` es un objeto JSON, sin comillas externas. Reemplazar solo `<clientPrincipal.userId>` por el valor de `clientPrincipal.userId` de `/.auth/me` en este mismo sitio. No usar correo, nombre ni asumir que coincide con el object ID de Entra. No publicar esa respuesta ni el identificador real en el PR.
 
 Ejemplo sin credenciales:
 
 ```json
-{
-  "entra-object-id-de-administrador": ["11111111-1111-4111-8111-111111111111"]
-}
+{"<clientPrincipal.userId>":["1946e149-1451-41aa-9995-dac3c0f5fcc9"]}
 ```
 
 Si se necesita restringir Entra a un tenant específico, evaluar el registro de proveedor personalizado disponible en el plan de Static Web Apps correspondiente antes de habilitar producción.
@@ -182,12 +161,11 @@ Crear una copia de `api/local.settings.example.json` como `api/local.settings.js
 
 ## Almacenamiento requerido
 
-Se necesita una cuenta **StorageV2 estándar** aprobada explícitamente. Recomendación inicial:
+Usar únicamente la cuenta ya aprobada. Comprobaciones:
 
 - Redundancia `Standard_LRS`.
 - Tablas separadas `Rsvps` y `RsvpRateLimits`.
-- Región elegida junto con el cliente considerando residencia/latencia y el acuerdo con Azure.
-- No reutilizar una cuenta existente sin revisar aislamiento, permisos, monitoreo y datos previos.
+- Verificar permisos de lectura, escritura y eliminación de entidades, incluidos lotes transaccionales. No se necesita permiso para crear tablas.
 
 El connection string puede ser de cuenta o SAS con permisos mínimos sobre tablas. La opción inicial usa connection string porque las Functions administradas de SWA no ofrecen managed identity ni referencias a Key Vault; si esos controles son obligatorios, migrar a **Bring your own Functions** antes de producción.
 
@@ -223,7 +201,7 @@ Para ejecutar Functions localmente se requieren Azure Functions Core Tools y Azu
 
 ```bash
 cp api/local.settings.example.json api/local.settings.json
-func start --script-root api/dist --verbose
+func start --script-root api
 ```
 
 La UI Vite no incluye proxy a Functions. Para una prueba local integral se puede usar Azure Static Web Apps CLI, una URL temporal o un reverse proxy explícito. Sin ese proxy, la demo sigue funcionando y la página administrativa mostrará que no puede conectar con la API.
@@ -244,14 +222,19 @@ Antes del uso con invitados reales en Uruguay, revisar la Ley 18.331 de Protecci
 
 El CSV usa UTF-8 con BOM y `;` como separador para mejorar la apertura regional en Excel. Las celdas van entre comillas y cualquier valor que comience con `=`, `+`, `-` o `@` se antepone con `'` para evitar ejecución como fórmula. No incluye secretos, IDs técnicos de partición ni cabeceras de seguridad.
 
-## Checklist pendiente para producción
+## Aceptación en producción (después del merge aprobado)
 
-- [ ] Identificar la Static Web App real y confirmar plan/límites.
-- [ ] Aprobar y crear la cuenta StorageV2 o autorizar una existente aislada.
-- [ ] Configurar los secretos/settings listados.
-- [ ] Crear/asignar invitaciones Entra con rol `rsvp_admin` y completar la matriz por evento.
-- [ ] Agregar `eventId` y la entrada del catálogo privado para el primer evento.
-- [ ] Desplegar en staging, realizar una confirmación real y verificarla en Table Storage.
-- [ ] Probar 401/403, aislamiento por evento, CSV y eliminación administrativa.
-- [ ] Revisar aviso legal y retención en Uruguay.
-- [ ] Habilitar `status: "published"` y `rsvp.mode: "live"` solo después de esa validación.
+1. En Actions verificar que el deploy de `main` para el SHA aprobado terminó compilando tanto el sitio como la API (`dist/index.js` dentro de `api/`). Contrastar el SHA y entorno Production en la SWA. Un frontend accesible no demuestra que las Functions estén desplegadas.
+2. Desde `https://www.partytimeuy.com`, abrir directamente la ruta del piloto. Verificar el título de prueba, las imágenes, la cabecera `X-Robots-Tag` y meta robots `noindex, nofollow`. En la demo comercial, probar el formulario con la pestaña Red abierta: debe indicar simulación sin ningún POST.
+3. En el piloto, enviar un nombre inventado, asistencia afirmativa y dos acompañantes. En Red esperar POST 201, `application/json` y recibo con UUID, `submitted` y fecha. Repetir ese POST público con la misma clave y cuerpo: esperar 200 y el mismo recibo. No guardar capturas de cabeceras. Si se pierde la respuesta, reintentar sin editar: cambiar datos genera una nueva clave y podría guardar otra respuesta.
+4. Entrar a `/admin/rsvp` mediante Microsoft Entra. Verificar que sin sesión o sin rol la API deniega el acceso sin datos; con rol y asignación el panel lista el piloto. Un `200` HTML en lugar de JSON en la API indica un fallo de routing. Con rol pero sin asignación se espera una lista de eventos vacía. Una consulta a un UUID no asignado no debe devolver datos (404 del handler); las pruebas locales cubren dos eventos sin crear un segundo evento real.
+5. Tras recargar el panel, verificar que hay una sola fila nueva y que el resumen aumentó en una respuesta afirmativa, dos acompañantes y tres personas. Enviar además una negativa ficticia; alternar filtros rápidamente y comprobar que la lista y el CSV respeten el último filtro y el resumen siga siendo del evento completo. Abrir el CSV en Excel, verificar columnas, tildes y cantidades. No adjuntar el archivo al PR.
+6. Para los registros ficticios creados en esta prueba, cancelar primero la eliminación y verificar que la fila permanece. Solo tras confirmar registro y evento, aceptar y recargar: la fila desaparece y se recalcula el resumen. No usar la purga global para limpiar pruebas. Registrar únicamente SHA, fecha y resultados.
+
+**Límite compartido.** En producción conservar `RSVP_TRUST_PROXY_IP=false`. Un invitado puede agotar el cupo de otros; ante 429 esperar `Retry-After`, no hacer pruebas de carga. Antes de proponer un cambio, verificar documentalmente el ingreso exclusivo de SWA y el tratamiento del último salto. En un entorno controlado ya autorizado, contrastar dos salidas de red conocidas: cada última IP debe coincidir con la salida esperada, sin cambiar al variar un prefijo aportado por el cliente. Comparar en memoria y registrar solo pasa/falla, nunca direcciones, cabeceras ni identificadores. Si no se puede demostrar el origen, hay otro proxy, NAT ambiguo o cambia la topología, mantener el cupo compartido.
+
+## Desactivación y rollback
+
+- Para detener **escrituras del piloto**, preparar un PR que ponga `rsvpEnabled: false` en el catálogo servidor y deshabilite el formulario en el JSON público. Actualizar las pruebas de catálogo para la política desactivada. Conservar el acceso administrativo necesario para retención. Tras revisión, merge y deploy desde `main`, comprobar que ya no se presenta el formulario y el endpoint rechaza antes de escribir (`409 rsvp_disabled`).
+- Para retirar **toda la API**, detener primero las escrituras como se indica arriba. Luego restaurar frontend y workflow previos (`api_location: ""`, sin build del backend) mediante un PR revisado contra `main`, sin reescribir el historial. Tras el despliegue aprobado verificar explícitamente que las rutas administrativas y públicas ya no están atendidas por las Functions anteriores; omitir `api_location` no constituye por sí solo prueba de retirada. Si siguen activas, mantener el evento deshabilitado y escalar al responsable.
+- No borrar tablas, asignaciones, datos ni settings como rollback. Acordar la purga de vencidos antes de retirar la API: sin ella, el panel ya no puede ejecutar la purga. No hay timer, SLA de Free ni garantía de entrega de un envío si se cierra la página. La evaluación legal sigue pendiente antes de usar datos reales.

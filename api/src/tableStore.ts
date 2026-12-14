@@ -36,13 +36,12 @@ function isStatus(error: unknown, status: number) {
   return storageError?.statusCode === status || storageError?.code === String(status);
 }
 
-async function createTableIfMissing(client: TableClient) {
-  try {
-    await client.createTable();
-  } catch (error) {
-    const storageError = error as StorageError;
-    if (!isStatus(error, 409) && storageError?.code !== 'TableAlreadyExists') throw error;
-  }
+function isMissingEntity(error: unknown) {
+  const storageError = error as StorageError & {
+    response?: { parsedBody?: { odataError?: { code?: string } } };
+  };
+  const code = storageError?.response?.parsedBody?.odataError?.code ?? storageError?.code;
+  return isStatus(error, 404) && (code === 'ResourceNotFound' || code === 'EntityNotFound');
 }
 
 function escapeODataString(value: string) {
@@ -52,7 +51,6 @@ function escapeODataString(value: string) {
 export class AzureTableRsvpStore implements RsvpStore {
   private readonly rsvpTable: TableClient;
   private readonly rateLimitTable: TableClient;
-  private ensureTablesPromise: Promise<void> | undefined;
 
   constructor(
     connectionString: string,
@@ -67,26 +65,11 @@ export class AzureTableRsvpStore implements RsvpStore {
     this.rateLimitTable = TableClient.fromConnectionString(connectionString, rateLimitTableName);
   }
 
-  private async ensureTables() {
-    this.ensureTablesPromise ??= Promise.all([
-      createTableIfMissing(this.rsvpTable),
-      createTableIfMissing(this.rateLimitTable),
-    ]).then(() => undefined);
-
-    try {
-      await this.ensureTablesPromise;
-    } catch (error) {
-      this.ensureTablesPromise = undefined;
-      throw error;
-    }
-  }
-
   async createRsvp(
     record: RsvpRecord,
     idempotencyKey: string,
     requestHash: string,
   ): Promise<CreateRsvpResult> {
-    await this.ensureTables();
     const responseEntity: RsvpEntity = {
       partitionKey: record.eventId,
       rowKey: responseRowKey(record.id),
@@ -124,7 +107,6 @@ export class AzureTableRsvpStore implements RsvpStore {
   }
 
   async listRsvps(eventId: string): Promise<readonly RsvpRecord[]> {
-    await this.ensureTables();
     const escapedEventId = escapeODataString(eventId);
     const records: RsvpRecord[] = [];
     const entities = this.rsvpTable.listEntities<RsvpEntity>({
@@ -141,18 +123,16 @@ export class AzureTableRsvpStore implements RsvpStore {
   }
 
   async deleteRsvp(eventId: string, responseId: string): Promise<boolean> {
-    await this.ensureTables();
     try {
       await this.rsvpTable.deleteEntity(eventId, responseRowKey(responseId));
       return true;
     } catch (error) {
-      if (isStatus(error, 404)) return false;
+      if (isMissingEntity(error)) return false;
       throw error;
     }
   }
 
   async purgeExpired(eventIds: readonly string[], now: Date): Promise<number> {
-    await this.ensureTables();
     let removed = 0;
     for (const eventId of eventIds) {
       const escapedEventId = escapeODataString(eventId);
@@ -168,7 +148,7 @@ export class AzureTableRsvpStore implements RsvpStore {
             await table.deleteEntity(entity.partitionKey, entity.rowKey, { etag: entity.etag });
             if (entity.kind === 'rsvp') removed += 1;
           } catch (error) {
-            if (!isStatus(error, 404) && !isStatus(error, 412)) throw error;
+            if (!isMissingEntity(error) && !isStatus(error, 412)) throw error;
           }
         }
       }
@@ -183,7 +163,6 @@ export class AzureTableRsvpStore implements RsvpStore {
     maxRequests: number,
     now: Date,
   ): Promise<RateLimitResult> {
-    await this.ensureTables();
     const windowStartedAt = new Date(
       Math.floor(now.getTime() / (windowSeconds * 1_000)) * windowSeconds * 1_000,
     ).toISOString();
@@ -209,7 +188,7 @@ export class AzureTableRsvpStore implements RsvpStore {
         );
         return { allowed: true };
       } catch (error) {
-        if (isStatus(error, 404)) {
+        if (isMissingEntity(error)) {
           try {
             await this.rateLimitTable.createEntity({
               partitionKey: eventId,
@@ -243,7 +222,7 @@ export class AzureTableRsvpStore implements RsvpStore {
         idempotencyRowKey(idempotencyKey),
       );
     } catch (error) {
-      if (isStatus(error, 404)) return undefined;
+      if (isMissingEntity(error)) return undefined;
       throw error;
     }
   }
@@ -258,7 +237,7 @@ export class AzureTableRsvpStore implements RsvpStore {
         entity;
       return record as RsvpRecord;
     } catch (error) {
-      if (isStatus(error, 404)) return undefined;
+      if (isMissingEntity(error)) return undefined;
       throw error;
     }
   }

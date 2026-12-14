@@ -1,0 +1,36 @@
+{
+  "slug": "prueba-rsvp",
+  "eventId": "1946e149-1451-41aa-9995-dac3c0f5fcc9",
+  "status": "published",
+  "templateId": "rose-gold",
+  "event": {
+    "title": "Evento de prueba RSVP",
+    "hostName": "Equipo de prueba",
+    "eventType": "Invitación ficticia",
+    "subtitle": "Esta celebración es ficticia. Las confirmaciones sí se guardan.",
+    "date": "2027-12-18",
+    "time": "20:00",
+    "utcOffset": "-03:00",
+    "venueName": "Salón de prueba"
+  },
+  "features": {
+    "opening": false, "music": false, "countdown": true, "eventDetails": true,
+    "location": false, "gallery": true, "rsvp": true, "dressCode": false,
+    "gifts": false, "accommodation": false, "transport": false,
+    "collaborativePlaylist": false, "partyPic": false, "share": false
+  },
+  "gallery": {
+    "title": "Escenas ficticias",
+    "images": [
+      { "src": "/assets/invitations/rose-gold/details.webp", "alt": "Pastel y rosas generados para la prueba", "width": 1200, "height": 1600 },
+      { "src": "/assets/invitations/rose-gold/venue.webp", "alt": "Salón ficticio decorado con flores", "width": 1200, "height": 1600 }
+    ]
+  },
+  "rsvp": {
+    "title": "Probá la confirmación real",
+    "description": "Usá solo nombres y mensajes ficticios. No ingreses datos personales: esta prueba guarda tu respuesta.",
+    "mode": "live",
+    "maxCompanions": 3,
+    "fields": ["name", "attendance", "companions", "message"]
+  }
+}

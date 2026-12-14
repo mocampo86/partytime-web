@@ -25,6 +25,10 @@ export function resolveInvitationRoute(
   templateIds: readonly string[],
 ): InvitationRoute {
   const normalizedPath = normalizePathname(pathname);
+  const pilotSlug = 'prueba-rsvp';
+  if (normalizedPath === `/invitaciones/${pilotSlug}` && publishedSlugs.includes(pilotSlug)) {
+    return { kind: 'invitation', slug: pilotSlug };
+  }
 
   if (normalizedPath === '/invitaciones') {
     return { kind: 'catalog' };
@@ -50,6 +54,7 @@ export function resolveInvitationRoute(
   }
 
   const slug = normalizedPath.slice(1);
+  if (slug.toLowerCase() === pilotSlug) return { kind: 'not-found' };
 
   if (
     publishedSlugs.some(

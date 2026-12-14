@@ -27,6 +27,10 @@ describe('catálogo controlado por el servidor', () => {
       (event) => event.status === 'published' && event.features?.rsvp === true,
     );
     const catalogById = new Map(authorizedEvents.map((event) => [event.id.toLowerCase(), event]));
+    expect(authorizedEvents.filter(event => event.rsvpEnabled).map(event => event.id)).toEqual([
+      '1946e149-1451-41aa-9995-dac3c0f5fcc9',
+    ]);
+    expect(livePublicEvents.map(event => event.slug)).toEqual(['prueba-rsvp']);
 
     for (const publicEvent of livePublicEvents) {
       const catalogEvent = publicEvent.eventId
