@@ -55,7 +55,13 @@ it('ignora resultados y errores tardíos al cambiar de evento y filtro', async (
   expect(container.textContent).toContain('Vigente');
   expect(container.textContent).not.toContain('Obsoleto');
   expect(container.querySelector('[aria-label="Resumen de asistencia"] strong')?.textContent).toBe('3');
-  expect(container.querySelector('a[href*=".csv"]')?.getAttribute('href')).toBe('/api/admin/events/b/rsvps.csv?attendance=yes');
+  fetcher.mockResolvedValueOnce(new Response('not csv', { headers: { 'Content-Type': 'text/html' } }));
+  const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  const button = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Exportar CSV')!;
+  await act(async () => button.click());
+  expect(fetcher.mock.lastCall?.[0]).toBe('/api/rsvp-admin/events/b/rsvps.csv?attendance=yes');
+  expect(container.textContent).toContain('página HTML');
+  expect(download).not.toHaveBeenCalled();
 });
 
 it('no envía DELETE sin confirmación ni recarga una selección anterior tras eliminar', async () => {
@@ -68,10 +74,44 @@ it('no envía DELETE sin confirmación ni recarga una selección anterior tras e
   expect(fetcher).toHaveBeenCalledTimes(2);
   await act(async () => button.click());
   expect(confirm).toHaveBeenCalledTimes(2);
-  expect(fetcher).toHaveBeenCalledWith('/api/admin/events/a/rsvps/record', { method: 'DELETE' });
+  expect(fetcher).toHaveBeenCalledWith('/api/rsvp-admin/events/a/rsvps/record', { method: 'DELETE' });
   await select(0, 'b');
   await act(async () => mutation.resolve(Response.json({ deleted: true })));
   expect(container.textContent).toContain('Actual');
   expect(container.textContent).not.toContain('Confirmación eliminada');
   expect(fetcher).toHaveBeenCalledTimes(4);
+});
+
+it.each([
+  [401, 'text/html', 'Azure no entregó'],
+  [403, 'text/html', 'Azure no entregó'],
+  [200, 'text/html', 'página HTML'],
+  [401, 'application/json', 'Iniciar sesión'],
+  [403, 'application/json', 'Acceso no autorizado'],
+  [503, 'application/json', 'no pudo completar'],
+  [200, 'application/json', 'respuesta inesperada'],
+] as const)('distingue HTTP %i %s sin mostrar el cuerpo', async (status, type, message) => {
+  fetcher.mockReset().mockResolvedValue(new Response('contenido-privado', { status, headers: { 'Content-Type': type } }));
+  await act(async () => root.render(<AdminRsvpPage />));
+  expect(container.textContent).toContain(message);
+  expect(container.textContent).not.toContain('contenido-privado');
+});
+
+it('distingue un fallo de red de un rechazo HTTP', async () => {
+  fetcher.mockReset().mockRejectedValue(new TypeError('fetch failed'));
+  await act(async () => root.render(<AdminRsvpPage />));
+  expect(container.textContent).toContain('Revisá tu conexión');
+});
+
+it.each(['Eliminar', 'Eliminar expirados'])('no anuncia éxito con 200 HTML al pulsar %s', async label => {
+  fetcher.mockResolvedValueOnce(list('Actual')).mockResolvedValueOnce(new Response('contenido-privado', {
+    headers: { 'Content-Type': 'text/html' },
+  }));
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  await act(async () => root.render(<AdminRsvpPage />));
+  const button = Array.from(container.querySelectorAll('button')).find(b => b.textContent === label)!;
+  await act(async () => button.click());
+  expect(container.textContent).toContain('página HTML');
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(container.textContent).not.toMatch(/eliminada|Se eliminaron|contenido-privado/);
 });

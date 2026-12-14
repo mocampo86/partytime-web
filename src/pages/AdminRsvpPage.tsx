@@ -1,5 +1,6 @@
 import '../styles/admin-rsvp.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { adminCsv, adminJson, adminMessages, failureKind, type AdminFailure } from './adminApi';
 
 type AdminEvent = {
   id: string;
@@ -24,7 +25,7 @@ type AdminRsvpSummary = {
   totalGuests: number;
 };
 
-type LoadState = 'loading' | 'ready' | 'unauthorized' | 'forbidden' | 'error';
+type LoadState = 'loading' | 'ready' | AdminFailure;
 
 type AdminRsvpListResponse = {
   items: AdminRsvp[];
@@ -53,20 +54,6 @@ const dateFormatter = new Intl.DateTimeFormat('es-UY', {
 function formatCreatedAt(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? 'Fecha no disponible' : dateFormatter.format(date);
-}
-
-async function readJsonResponse<T>(response: Response): Promise<T> {
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!contentType.includes('application/json')) {
-    throw new Error('La API no devolvió JSON.');
-  }
-  return (await response.json()) as T;
-}
-
-function responseToState(response: Response): LoadState {
-  if (response.status === 401) return 'unauthorized';
-  if (response.status === 403) return 'forbidden';
-  return 'error';
 }
 
 export function AdminRsvpPage() {
@@ -108,25 +95,19 @@ export function AdminRsvpPage() {
           offset: String(offset),
           attendance: filter,
         });
-        const response = await fetch(
-          `/api/admin/events/${encodeURIComponent(eventId)}/rsvps?${params}`,
+        const body = await adminJson<AdminRsvpListResponse>(
+          `events/${encodeURIComponent(eventId)}/rsvps?${params}`,
         );
         if (current !== generation.current) return;
-        if (!response.ok) {
-          setRecordsState(responseToState(response));
-          return;
-        }
-        const body = await readJsonResponse<AdminRsvpListResponse>(response);
-        if (current !== generation.current) return;
-
+        if (!Array.isArray(body.items) || !body.summary || !Number.isInteger(body.total)) throw new Error();
         setRecords(body.items);
         setRecordsOffset(body.offset);
         setRecordsTotal(body.total);
         setNextOffset(body.nextOffset);
         setSummary(body.summary);
         setRecordsState('ready');
-      } catch {
-        if (current === generation.current) setRecordsState('error');
+      } catch (error) {
+        if (current === generation.current) setRecordsState(failureKind(error));
       }
     },
     [],
@@ -136,19 +117,15 @@ export function AdminRsvpPage() {
     let cancelled = false;
     async function loadEvents() {
       try {
-        const response = await fetch('/api/admin/events');
-        if (!response.ok) {
-          if (!cancelled) setEventsState(responseToState(response));
-          return;
-        }
-        const body = await readJsonResponse<{ events: AdminEvent[] }>(response);
+        const body = await adminJson<{ events: AdminEvent[] }>('events');
         if (cancelled) return;
+        if (!Array.isArray(body.events)) throw new Error();
         setEvents(body.events);
         setSelectedEventId(body.events[0]?.id ?? '');
         setEventsState('ready');
         void loadRecords(body.events[0]?.id ?? '', 'all');
-      } catch {
-        if (!cancelled) setEventsState('error');
+      } catch (error) {
+        if (!cancelled) setEventsState(failureKind(error));
       }
     }
 
@@ -171,20 +148,17 @@ export function AdminRsvpPage() {
     setIsDeleting(responseId);
     setNotice(null);
     try {
-      const response = await fetch(
-        `/api/admin/events/${encodeURIComponent(selectedEventId)}/rsvps/${encodeURIComponent(responseId)}`,
+      const body = await adminJson<{ deleted: boolean }>(
+        `events/${encodeURIComponent(selectedEventId)}/rsvps/${encodeURIComponent(responseId)}`,
         { method: 'DELETE' },
       );
       if (current !== generation.current) return;
-      if (!response.ok) {
-        setNotice('No se pudo eliminar la confirmación.');
-        return;
-      }
+      if (body.deleted !== true) throw new Error();
       void loadRecords(selectedEventId, attendanceFilter, records.length === 1
         ? Math.max(0, recordsOffset - PAGE_SIZE) : recordsOffset);
       setNotice('Confirmación eliminada.');
-    } catch {
-      if (current === generation.current) setNotice('No se pudo eliminar la confirmación.');
+    } catch (error) {
+      if (current === generation.current) setRecordsState(failureKind(error));
     } finally {
       setIsDeleting(null);
     }
@@ -197,33 +171,46 @@ export function AdminRsvpPage() {
     setIsPurging(true);
     setNotice(null);
     try {
-      const response = await fetch('/api/admin/retention-purge', { method: 'POST' });
+      const body = await adminJson<{ removed: number }>('retention-purge', { method: 'POST' });
       if (current !== generation.current) return;
-      if (!response.ok) {
-        setNotice('No se pudo ejecutar la eliminación de registros expirados.');
-        return;
-      }
-      const body = await readJsonResponse<{ removed: number }>(response);
-      if (current !== generation.current) return;
+      if (!Number.isSafeInteger(body.removed) || body.removed < 0) throw new Error();
       void loadRecords(selectedEventId, attendanceFilter);
       setNotice(`Se eliminaron ${body.removed} registros expirados.`);
-    } catch {
-      if (current === generation.current) setNotice('No se pudo ejecutar la eliminación de registros expirados.');
+    } catch (error) {
+      if (current === generation.current) setRecordsState(failureKind(error));
     } finally {
       setIsPurging(false);
+    }
+  };
+
+  const exportCsv = async () => {
+    if (!selectedEvent) return;
+    const current = generation.current;
+    try {
+      const blob = await adminCsv(`events/${encodeURIComponent(selectedEvent.id)}/rsvps.csv?attendance=${attendanceFilter}`);
+      if (current !== generation.current) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `rsvps-${selectedEvent.slug}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (error) {
+      if (current === generation.current) setRecordsState(failureKind(error));
     }
   };
 
   const pageStart = recordsTotal === 0 ? 0 : recordsOffset + 1;
   const pageEnd = recordsOffset + records.length;
 
-  if (eventsState === 'unauthorized' || recordsState === 'unauthorized') {
+  const accessHtml = eventsState === 'platformAuth' || recordsState === 'platformAuth';
+  if (accessHtml || eventsState === 'unauthorized' || recordsState === 'unauthorized') {
     return (
       <main className="admin-rsvp admin-rsvp--centered">
         <section className="admin-rsvp__panel">
           <p className="admin-rsvp__eyebrow">Administración</p>
-          <h1>Iniciar sesión para administrar invitados</h1>
-          <p>El acceso está restringido a cuentas Microsoft Entra autorizadas por PartyTime.</p>
+          <h1>{accessHtml ? 'Azure no entregó la respuesta administrativa' : 'Iniciar sesión para administrar invitados'}</h1>
+          <p>{accessHtml ? adminMessages.platformAuth : adminMessages.unauthorized}</p>
           <a className="admin-rsvp__button" href={`/.auth/login/aad?post_login_redirect_uri=${encodeURIComponent('/admin/rsvp')}`}>
             Ingresar con Microsoft Entra
           </a>
@@ -238,7 +225,7 @@ export function AdminRsvpPage() {
         <section className="admin-rsvp__panel">
           <p className="admin-rsvp__eyebrow">Administración</p>
           <h1>Acceso no autorizado</h1>
-          <p>Tu cuenta no tiene el rol administrativo o no está asignada a eventos habilitados.</p>
+          <p>{adminMessages.forbidden}</p>
           <a className="admin-rsvp__button admin-rsvp__button--ghost" href="/.auth/logout">
             Cerrar sesión
           </a>
@@ -298,18 +285,9 @@ export function AdminRsvpPage() {
           </select>
         </label>
         <div className="admin-rsvp__actions">
-          {selectedEventId ? (
-            <a
-              className="admin-rsvp__button"
-              href={`/api/admin/events/${encodeURIComponent(selectedEventId)}/rsvps.csv?attendance=${attendanceFilter}`}
-            >
-              Exportar CSV
-            </a>
-          ) : (
-            <button className="admin-rsvp__button" disabled type="button">
-              Exportar CSV
-            </button>
-          )}
+          <button className="admin-rsvp__button" disabled={!selectedEventId} onClick={exportCsv} type="button">
+            Exportar CSV
+          </button>
           <button
             className="admin-rsvp__button admin-rsvp__button--ghost"
             disabled={isPurging || Boolean(isDeleting) || !selectedEventId}
@@ -322,9 +300,9 @@ export function AdminRsvpPage() {
       </section>
 
       {eventsState === 'loading' ? <p role="status">Cargando eventos…</p> : null}
-      {eventsState === 'error' ? (
+      {eventsState !== 'ready' && eventsState !== 'loading' ? (
         <p className="admin-rsvp__notice" role="alert">
-          No se pudo conectar con la API administrativa.
+          {adminMessages[eventsState]}
         </p>
       ) : null}
       {eventsState === 'ready' && !events.length ? (
@@ -356,9 +334,9 @@ export function AdminRsvpPage() {
         </p>
       ) : null}
       {selectedEvent && recordsState === 'loading' ? <p role="status">Cargando confirmaciones…</p> : null}
-      {recordsState === 'error' ? (
+      {recordsState !== 'ready' && recordsState !== 'loading' ? (
         <p className="admin-rsvp__notice" role="alert">
-          No se pudieron cargar las confirmaciones.
+          {adminMessages[recordsState]}
         </p>
       ) : null}
       {recordsState === 'ready' && selectedEvent ? (

@@ -72,17 +72,29 @@ Una repetición con la misma `Idempotency-Key` y el mismo contenido devuelve el 
 
 ### Administración
 
-Protegido por Static Web Apps (`/api/admin*`) y nuevamente dentro de cada función:
+Protegido por Static Web Apps (`/api/rsvp-admin*`) y nuevamente dentro de cada función:
 
-- `GET /api/admin/events`
-- `GET /api/admin/events/{eventId}/rsvps?attendance=all|yes|no&limit=1..200&offset=n`
-- `GET /api/admin/events/{eventId}/rsvps.csv?attendance=all|yes|no`
-- `DELETE /api/admin/events/{eventId}/rsvps/{responseId}`
-- `POST /api/admin/retention-purge`
+- `GET /api/rsvp-admin/events`
+- `GET /api/rsvp-admin/events/{eventId}/rsvps?attendance=all|yes|no&limit=1..200&offset=n`
+- `GET /api/rsvp-admin/events/{eventId}/rsvps.csv?attendance=all|yes|no`
+- `DELETE /api/rsvp-admin/events/{eventId}/rsvps/{responseId}`
+- `POST /api/rsvp-admin/retention-purge`
 
 El usuario debe autenticarse con Microsoft Entra (`/.auth/login/aad`), tener el rol `rsvp_admin` y estar asignado al evento solicitado. Las respuestas usan UUID no secuenciales; un ID de respuesta no habilita leer ni modificar eventos no autorizados.
 
-`/api/admin*` requiere `rsvp_admin` en `staticwebapp.config.json`. La interfaz `/admin/rsvp` se permite como shell público para mostrar los estados de inicio de sesión/acceso denegado, pero no contiene datos: todas las consultas y exportaciones siguen exigiendo `rsvp_admin` y autorización por evento. La interfaz además marca `noindex, nofollow`.
+La interfaz `/admin/rsvp` es pública para permitir el inicio de sesión, pero no contiene datos. El prefijo retirado `/api/admin*` sigue protegido por `rsvp_admin` y no tiene alias. Las URLs nuevas exigen ese mismo rol en SWA y en cada Function.
+
+### Incidente de registro y 401 (PR #5)
+
+**Defecto reproducido.** En `a2328f0`, Core Tools 4.16.0 (host 4.1054.250.26428) solo indexó el POST público. Para cada uno de los cinco triggers privados informó `The specified route conflicts with one or more built in routes.` El [host de Functions](https://github.com/Azure/azure-functions-host/blob/dev/src/WebJobs.Script/Host/ScriptHost.cs) valida la ruta del trigger **antes** de añadir `/api`; `admin/` está reservado. Las pruebas que invocan un handler directamente no detectan este fallo. Con `rsvp-admin/` el mismo host indexó las seis Functions y el GET local con ingreso administrado deshabilitado devolvió 403 JSON.
+
+**Evidencia de producción.** El [despliegue de GitHub Actions](https://github.com/mocampo86/partytime-web/actions/runs/49323930928) terminó correctamente para `a2328f0`. La configuración local de `dist/` era idéntica a la de `public/`; los nombres de los assets activos y la cabecera de la ruta piloto coincidían con el build y la regla de ese commit. El run no conservó un artefacto descargable y pedir `/staticwebapp.config.json` devolvió HTML. Esto no demuestra igualdad byte por byte con la configuración activa. Sin sesión, ambos dominios devolvieron 401 HTML, resultado esperado. El operador observó ese mismo resultado con sesión Entra y rol en `/.auth/me`. Sin acceso al recurso de producción ni a su traza autenticada no se puede atribuir ese 401 concreto únicamente al registro de rutas ni al evaluador de roles.
+
+**Por qué no usar `allowedRoles: ["authenticated"]`.** No corrige la indexación y permitiría llegar al backend a cuentas sin el rol. El nombre `rsvp_admin` es válido, la regla privada aplica a todos los métodos y `/api/*` no cae en el fallback SPA. No cambiar la matriz de asignaciones para resolver HTML: se evalúa dentro del handler y una asignación ausente produce lista vacía o 404 JSON.
+
+**Aceptación de este cambio (solo lectura).** Tras el despliegue aprobado, comparar el SHA de Production con el del run, confirmar selección de configuración y las seis Functions en el inventario/log de indexación disponible. Verificar que se trata de Functions administradas sin entrada directa. En cada dominio, por separado y en la misma sesión de navegador, contrastar `/.auth/me` con `GET /api/rsvp-admin/events`. Sin sesión o sin rol no debe haber datos; con rol y asignación se espera 200 JSON con solo los eventos asignados; con rol sin asignaciones, lista vacía. Un GET de respuestas de un evento no asignado debe devolver 404 JSON. Usar las cuentas existentes que correspondan; marcar como pendiente cualquier caso sin cuenta adecuada. No enviar confirmaciones ni ejecutar DELETE o purga en producción para este diagnóstico.
+
+Si persiste HTML, anotar hora UTC, dominio, método, ruta sin identificadores, estado y tipo de contenido; contrastar en telemetría existente si hubo invocación (tener en cuenta el muestreo). Revisar que sea la misma sesión y origen, sin copiar cookies ni cabeceras. No adjuntar HAR, `/.auth/me`, CSV ni cuerpos al PR. Si hace falta revertir, hacerlo mediante PR revisado que revierta juntos panel, rutas y reglas, manteniendo el rol en ambas capas; el rollback reintroduce el defecto conocido de registro, no restaura el servicio privado. No cambiar datos ni settings.
 
 ## Configuración de eventos
 
@@ -213,7 +225,7 @@ La UI Vite no incluye proxy a Functions. Para una prueba local integral se puede
 - Los logs de errores solo incluyen tipo de error/operación, nunca nombre, mensaje, payload, IP ni clave de idempotencia.
 - La lista no es pública y la administración está restringida por Entra + rol + evento.
 - `DELETE` elimina la respuesta. El marcador evita recrearla con un reintento hasta su vencimiento y purga. Respuesta y marcador vencen al mismo tiempo (`RSVP_RETENTION_DAYS`); una vez purgados, la clave puede volver a usarse. Los buckets se particionan por evento, no guardan la IP y vencen al final de su ventana.
-- Table Storage no elimina estas filas por sí solo. Asignar un responsable por evento para ejecutar diariamente `POST /api/admin/retention-purge` y tras el cierre del evento, antes de retirar su asignación. Se recorren solo sus particiones y se borran filas vencidas en ambas tablas; `removed` cuenta solo respuestas. Registrar fecha, resultado y errores sin datos personales; repetir si hay interrupciones y comprobar que no quedan vencidas. Hasta la ejecución física los datos persisten. Si existieran datos piloto previos sin `expiresAt` o buckets con la partición antigua, inventariarlos y acordar una limpieza manual separada: esta purga no los elimina.
+- Table Storage no elimina estas filas por sí solo. Asignar un responsable por evento para ejecutar diariamente `POST /api/rsvp-admin/retention-purge` y tras el cierre del evento, antes de retirar su asignación. Se recorren solo sus particiones y se borran filas vencidas en ambas tablas; `removed` cuenta solo respuestas. Registrar fecha, resultado y errores sin datos personales; repetir si hay interrupciones y comprobar que no quedan vencidas. Hasta la ejecución física los datos persisten. Si existieran datos piloto previos sin `expiresAt` o buckets con la partición antigua, inventariarlos y acordar una limpieza manual separada: esta purga no los elimina.
 - Las Functions administradas no admiten timer triggers; la purga se ejecuta manualmente hasta aprobar un mecanismo programado externo (por ejemplo una Function separada o una tarea operativa autorizada).
 
 Antes del uso con invitados reales en Uruguay, revisar la Ley 18.331 de Protección de Datos Personales, la normativa de la URCDP, el aviso de privacidad, responsable/encargado, plazos de retención y canales de ejercicio de derechos. Este documento no declara cumplimiento legal automático.

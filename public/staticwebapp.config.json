@@ -6,6 +6,13 @@
       "headers": { "X-Robots-Tag": "noindex, nofollow" }
     },
     {
+      "route": "/api/rsvp-admin*",
+      "allowedRoles": ["rsvp_admin"],
+      "headers": {
+        "X-Robots-Tag": "noindex, nofollow"
+      }
+    },
+    {
       "route": "/api/admin*",
       "allowedRoles": ["rsvp_admin"],
       "headers": {
