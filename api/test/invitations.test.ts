@@ -52,10 +52,48 @@ describe('catálogo privado v1', () => {
     expect(validateContent({ ...draft, ...changes }, id, 'published')).toMatchObject(changes);
   });
 
+  it.each([
+    ['America/Montevideo', '2027-12-18', '20:00', '-03:00'],
+    ['Asia/Tokyo', '2027-12-18', '20:00', '+09:00'],
+    ['America/New_York', '2027-11-07', '01:30', '-04:00'],
+    ['America/New_York', '2027-11-07', '01:30', '-05:00'],
+  ] as const)('valida el instante exacto en %s incluso si el horario es ambiguo', (timeZone, date, time, utcOffset) => {
+    const input = { ...draft, timeZone, event: { ...draft.event, date, time, utcOffset } };
+    expect(validateContent(input, id, 'published').event).toMatchObject({ date, time, utcOffset });
+  });
+
+  it.each([
+    ['America/Montevideo', '2027-12-18', '20:00', '-02:00'],
+    ['Asia/Tokyo', '2027-12-18', '20:00', '+08:00'],
+    ['America/New_York', '2027-03-14', '02:30', '-05:00'],
+    ['America/New_York', '2027-03-14', '02:30', '-04:00'],
+    ['America/New_York', '2027-11-07', '01:30', '-03:00'],
+    ['America/New_York', '2027-11-07', '01:30', '-06:00'],
+  ] as const)('rechaza offset incorrecto u horario inexistente en %s', (timeZone, date, time, utcOffset) => {
+    const input = { ...draft, timeZone, event: { ...draft.event, date, time, utcOffset } };
+    expect(() => validateContent(input, id, 'published')).toThrow();
+  });
+
+  it('exige time y utcOffset como par y valida la zona aunque el borrador no tenga horario', () => {
+    for (const event of [
+      { ...draft.event, utcOffset: undefined },
+      { ...draft.event, time: undefined },
+    ]) {
+      expect(() => validateContent({ ...draft, event }, id, 'draft')).toThrow();
+    }
+    const { time: _time, utcOffset: _offset, ...untimedEvent } = draft.event;
+    expect(validateContent({ ...draft, event: untimedEvent }, id, 'draft').timeZone).toBe('America/Montevideo');
+    for (const timeZone of ['Invalid/Zone', 'america/montevideo', 'US/Eastern']) {
+      expect(() => validateContent({ ...draft, timeZone, event: untimedEvent }, id, 'draft')).toThrow();
+    }
+  });
+
   it('editar no publica; republicar cambia de slug sin cambiar UUID; archivar retira la copia', async () => {
     const repo = repository();
     const first = await repo.create(operator, draft);
     const uuid = first.record.eventId;
+    expect(await repo.inspectSlug(operator, draft.slug)).toEqual({ eventId: uuid, entry: first });
+    expect(await repo.inspectSlug(operator, 'sin-reserva')).toBeUndefined();
     expect(await repo.published(draft.slug)).toBeUndefined();
     const active = await repo.edit(operator, uuid, first.etag, { kind: 'publish' });
     const saved = await repo.edit(operator, uuid, active.etag, { kind: 'save', content: {
@@ -79,7 +117,7 @@ describe('catálogo privado v1', () => {
 
   it('no publica un borrador incompleto ni modifica su ETag al rechazarlo', async () => {
     const repo = repository();
-    const { time: _time, ...event } = draft.event;
+    const { time: _time, utcOffset: _offset, ...event } = draft.event;
     const first = await repo.create(operator, { ...draft, event });
     await expect(repo.edit(operator, first.record.eventId, first.etag, { kind: 'publish' })).rejects.toThrow();
     expect(await repo.inspect(operator, first.record.eventId)).toEqual(first);
@@ -111,7 +149,7 @@ describe('catálogo privado v1', () => {
       const read = vi.spyOn(storage, 'load');
       const write = vi.spyOn(storage, 'commit');
       const repo = new StoredInvitations(storage, managed);
-      for (const op of [repo.inspect(user, id), repo.create(user, draft),
+      for (const op of [repo.inspect(user, id), repo.inspectSlug(user, draft.slug), repo.create(user, draft),
         ...(['archive', 'publish', 'save'] as const).map(kind => repo.edit(user, id, '*', { kind, content: draft }))]) {
         await expect(op).rejects.toMatchObject({ reason: 'denied' });
       }
@@ -167,7 +205,9 @@ describe('adaptador Invitations de Table Storage', () => {
   it('usa un único lote con inserción exclusiva de slug y Replace condicional', async () => {
     const table = TableInvitationStorage.fromConnectionString('UseDevelopmentStorage=true');
     const transaction = vi.spyOn(TableClient.prototype, 'submitTransaction').mockResolvedValue({
-      status: 202, subResponses: [{ status: 204, etag: 'new-etag' }], getResponseForEntity: () => undefined,
+      status: 202,
+      subResponses: [{ status: 204, etag: 'new-etag' }, { status: 204 }],
+      getResponseForEntity: () => undefined,
     });
     const { record } = await repository().create(operator, draft);
     expect(await table.commit(record, 'old-etag', draft.slug)).toBe('new-etag');
@@ -179,5 +219,38 @@ describe('adaptador Invitations de Table Storage', () => {
       transaction.mockRejectedValueOnce({ statusCode });
       await expect(table.commit(record, undefined, draft.slug)).rejects.toMatchObject({ reason: 'conflict' });
     }
+    for (const subResponses of [
+      [{ status: 204 }, { status: 204 }],
+      [{ status: 204, etag: 'new-etag' }],
+      [{ status: 204, etag: 'new-etag' }, { status: 409 }],
+    ]) {
+      transaction.mockResolvedValueOnce({ status: 202, subResponses, getResponseForEntity: () => undefined });
+      await expect(table.commit(record, 'old-etag', draft.slug)).rejects.toMatchObject({ reason: 'unacknowledged' });
+    }
+  });
+
+  it('marca como incierta una escritura sin respuesta y exige reconciliar leyendo antes de repetir', async () => {
+    const table = TableInvitationStorage.fromConnectionString('UseDevelopmentStorage=true');
+    const committed = new Map<string, Record<string, unknown>>();
+    const transaction = vi.spyOn(TableClient.prototype, 'submitTransaction')
+      .mockImplementationOnce(async actions => {
+        for (const action of actions) {
+          const entity = action[1] as Record<string, unknown>;
+          committed.set(String(entity.rowKey), entity);
+        }
+        throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      });
+    const { record } = await repository().create(operator, draft);
+
+    await expect(table.commit(record, 'old-etag', draft.slug)).rejects.toMatchObject({ reason: 'unacknowledged' });
+    expect(transaction).toHaveBeenCalledTimes(1);
+
+    vi.spyOn(TableClient.prototype, 'getEntity').mockImplementation(async (_partition, rowKey) => ({
+      ...committed.get(rowKey), etag: 'server-etag',
+    }));
+    expect(await table.load(record.eventId)).toEqual({ record, etag: 'server-etag' });
+    expect(await new StoredInvitations(table, true).inspectSlug(operator, draft.slug))
+      .toEqual({ eventId: record.eventId, entry: { record, etag: 'server-etag' } });
+    expect(transaction).toHaveBeenCalledTimes(1);
   });
 });

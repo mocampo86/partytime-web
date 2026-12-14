@@ -80,12 +80,19 @@ export class TableInvitationStorage implements InvitationStorage {
     if (claim) actions.push(['create', { partitionKey, rowKey: slugKey(claim), eventId: record.eventId }]);
     try {
       const result = await this.client.submitTransaction(actions);
+      if (result.status !== 202 || result.subResponses.length !== actions.length ||
+          result.subResponses.some(response => response.status < 200 || response.status >= 300)) {
+        throw new InvitationError('unacknowledged');
+      }
       const etag = result.subResponses[0]?.etag;
-      if (!etag) throw new Error('El lote no devolvió el ETag; releer antes de reintentar.');
+      if (!etag) throw new InvitationError('unacknowledged');
       return etag;
     } catch (error) {
-      if ([409, 412].includes((error as { statusCode: number }).statusCode)) throw new InvitationError('conflict');
-      throw error;
+      if (error instanceof InvitationError) throw error;
+      const status = (error as { statusCode?: number }).statusCode;
+      if (status === 409 || status === 412) throw new InvitationError('conflict');
+      if (status === 400 || status === 401 || status === 403 || status === 404 || status === 413) throw error;
+      throw new InvitationError('unacknowledged');
     }
   }
 }

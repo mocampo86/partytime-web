@@ -10,6 +10,7 @@ export interface InvitationRepository {
   create(caller: Caller, content: EditableInvitation): Promise<Entry>;
   edit(caller: Caller, eventId: string, etag: string, change: Mutation): Promise<Entry>;
   inspect(caller: Caller, eventId: string): Promise<Entry | undefined>;
+  inspectSlug(caller: Caller, slug: string): Promise<{ eventId: string; entry: Entry } | undefined>;
   published(slug: string): Promise<(EditableInvitation & { eventId: string; status: 'published' }) | undefined>;
 }
 
@@ -34,6 +35,16 @@ export class StoredInvitations implements InvitationRepository {
     this.operator(caller);
     assertDynamicId(id);
     return this.storage.load(id);
+  }
+
+  async inspectSlug(caller: Caller, slug: string) {
+    this.operator(caller);
+    if (!validSlug(slug)) throw new InvitationError('invalid');
+    const eventId = await this.storage.owner(slug);
+    if (!eventId) return undefined;
+    const entry = await this.storage.load(eventId);
+    if (!entry) throw new InvitationError('invalid');
+    return { eventId, entry };
   }
 
   async published(slug: string) {
