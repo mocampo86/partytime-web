@@ -1,1 +1,1 @@
-export const invitationTemplateIds = ['rose-gold'] as const;
+export { invitationTemplateIds } from '../../../api/src/invitations/names';

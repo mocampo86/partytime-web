@@ -1,3 +1,5 @@
+import type { ServiceImage } from '../../api/src/invitations/content';
+
 export type ServiceId =
   | 'fotografia'
   | 'filmacion'
@@ -12,23 +14,7 @@ export type ServiceId =
 
 export type ServiceDetailPath = `/servicios/${ServiceId}`;
 
-export type ServiceImageSource = {
-  srcSet: string;
-  type?: string;
-  media?: string;
-  sizes?: string;
-};
-
-export type ServiceImage = {
-  src: string;
-  srcSet?: string;
-  sizes?: string;
-  sources?: readonly ServiceImageSource[];
-  alt: string;
-  objectPosition?: string;
-  width?: number;
-  height?: number;
-};
+export type { ServiceImage, ServiceImageSource } from '../../api/src/invitations/content';
 
 export type Service = {
   id: ServiceId;

@@ -1,17 +1,4 @@
-const reservedInvitationSlugs = new Set([
-  'admin',
-  'assets',
-  'contacto',
-  'consultar-disponibilidad',
-  'favicon.ico',
-  'invitaciones',
-  'servicios',
-  'staticwebapp.config.json',
-]);
-
-export function isReservedInvitationSlug(slug: string) {
-  return reservedInvitationSlugs.has(slug.toLowerCase());
-}
+export { isReservedInvitationSlug } from '../../api/src/invitations/names';
 
 export function isReservedInvitationPath(pathname: string) {
   const normalizedPath = pathname.replace(/\/+$/, '') || '/';
