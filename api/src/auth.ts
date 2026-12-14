@@ -102,10 +102,11 @@ export function parseAdminAccessMap(value: string | undefined): AdminAccessMap {
   );
 }
 
-export function authorizeAdmin(
+function requireOperatorRole(
   request: { headers: Headers },
-  config: Pick<RuntimeConfig, 'managedSwaIngress' | 'adminAccessMap'>,
-): AuthorizationResult {
+  config: Pick<RuntimeConfig, 'managedSwaIngress'>,
+  role: 'invitation_admin' | 'rsvp_admin',
+): { ok: true; principal: ClientPrincipal } | { ok: false; failure: ApiFailure } {
   // The principal is injected by managed SWA, not a signed token for direct HTTP access.
   if (!config.managedSwaIngress) return { ok: false, failure: forbidden() };
   const principal = getClientPrincipal(request);
@@ -113,10 +114,24 @@ export function authorizeAdmin(
     return { ok: false, failure: unauthorized() };
   }
 
-  if (!principal.roles.includes('rsvp_admin')) {
+  if (!principal.roles.includes(role)) {
     return { ok: false, failure: forbidden() };
   }
 
+  return { ok: true, principal };
+}
+
+export function authorizeInvitationAdmin(request: { headers: Headers }, config: Pick<RuntimeConfig, 'managedSwaIngress'>) {
+  return requireOperatorRole(request, config, 'invitation_admin');
+}
+
+export function authorizeAdmin(
+  request: { headers: Headers },
+  config: Pick<RuntimeConfig, 'managedSwaIngress' | 'adminAccessMap'>,
+): AuthorizationResult {
+  const result = requireOperatorRole(request, config, 'rsvp_admin');
+  if (!result.ok) return result;
+  const { principal } = result;
   const normalizedUserId = principal.userId.toLowerCase();
   const accessMap = config.adminAccessMap;
   const key = Object.hasOwn(accessMap, normalizedUserId) ? normalizedUserId : sha256Hex(normalizedUserId);

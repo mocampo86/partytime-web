@@ -5,6 +5,10 @@
   "description": "HTTP APIs for PartyTime invitation RSVPs.",
   "main": "dist/index.js",
   "scripts": {
+    "generate:static-slugs": "node scripts/generate-static-invitation-slugs.mjs",
+    "prebuild": "npm run generate:static-slugs",
+    "pretest": "npm run generate:static-slugs",
+    "pretypecheck": "npm run generate:static-slugs",
     "build": "npm run typecheck && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --config vitest.config.ts"
