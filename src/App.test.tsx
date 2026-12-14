@@ -30,6 +30,7 @@ describe('App', () => {
     expect(markup).toContain('Rose Gold');
     expect(markup).toContain('/assets/invitations/rose-gold/social-preview-1200x630.webp');
     expect(markup).toContain('Ver demostración');
+    expect(markup).not.toContain('prueba-rsvp');
   });
 
   it('mantiene la página de contacto existente', () => {

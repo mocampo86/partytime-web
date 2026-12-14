@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { submitInvitationRsvp } from './rsvpClient';
+import { prepareAttempt, submitInvitationRsvp } from './rsvpClient';
 
 const payload = {
   guestName: 'Invitado Uno',
@@ -8,12 +8,16 @@ const payload = {
   message: 'Mensaje',
 };
 
+const receipt = { responseId: '11111111-1111-4111-8111-111111111111', status: 'submitted', createdAt: '2027-01-01T00:00:00.000Z' };
+const headers = new Headers({ 'Content-Type': 'application/json; charset=utf-8' });
+
 describe('submitInvitationRsvp', () => {
-  it('envía eventId, clave de idempotencia y payload canónico a la API', async () => {
+  it.each([201, 200])('acepta el recibo de creación o reintento (%s)', async (status) => {
     const fetcher = vi.fn(async () => ({
       ok: true,
-      status: 201,
-      json: async () => ({}),
+      status,
+      headers,
+      json: async () => receipt,
     }));
 
     const result = await submitInvitationRsvp({
@@ -37,6 +41,24 @@ describe('submitInvitationRsvp', () => {
     );
   });
 
+  it.each([
+    new Response('<html/>', { headers: { 'content-type': 'text/html' } }),
+    new Response(null, { status: 204 }), new Response('{', { headers }),
+    Response.json({}), Response.json({ ...receipt, createdAt: 'ayer' }),
+    Response.json({ ...receipt, responseId: 'sin-id' }), Response.json({ ...receipt, status: 'error' }),
+  ])('no presenta un éxito sin recibo válido', async (response) => {
+    expect(await submitInvitationRsvp({ eventId: 'evento', idempotencyKey: 'key', payload,
+      fetcher: async () => response })).toMatchObject({ ok: false, code: 'invalid_receipt' });
+  });
+
+  it('reutiliza la clave solo para el mismo evento y datos efectivos', () => {
+    const key = () => crypto.randomUUID();
+    const first = prepareAttempt('a', payload, null, key);
+    expect(prepareAttempt('a', { ...payload, guestName: ` ${payload.guestName} ` }, first, key).key).toBe(first.key);
+    expect(prepareAttempt('a', { ...payload, companions: 2 }, first, key).key).not.toBe(first.key);
+    expect(prepareAttempt('b', payload, first, key).key).not.toBe(first.key);
+  });
+
   it('devuelve código de error sin lanzar cuando la API responde error', async () => {
     const result = await submitInvitationRsvp({
       eventId: '11111111-1111-4111-8111-111111111111',
@@ -44,6 +66,7 @@ describe('submitInvitationRsvp', () => {
       payload,
       fetcher: async () => ({
         ok: false,
+        headers,
         status: 409,
         json: async () => ({ error: { code: 'rsvp_disabled' } }),
       }),

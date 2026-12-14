@@ -1,6 +1,11 @@
 {
   "routes": [
     {
+      "route": "/invitaciones/prueba-rsvp",
+      "rewrite": "/index.html",
+      "headers": { "X-Robots-Tag": "noindex, nofollow" }
+    },
+    {
       "route": "/api/admin*",
       "allowedRoles": ["rsvp_admin"],
       "headers": {

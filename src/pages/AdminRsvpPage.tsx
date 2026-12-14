@@ -1,5 +1,5 @@
 import '../styles/admin-rsvp.css';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 type AdminEvent = {
   id: string;
@@ -85,9 +85,11 @@ export function AdminRsvpPage() {
   const [isPurging, setIsPurging] = useState(false);
 
   const selectedEvent = events.find((event) => event.id === selectedEventId);
+  const generation = useRef(0);
 
   const loadRecords = useCallback(
     async (eventId: string, filter: 'all' | 'yes' | 'no', offset = 0) => {
+      const current = ++generation.current;
       if (!eventId) {
         setRecords([]);
         setRecordsOffset(0);
@@ -109,11 +111,13 @@ export function AdminRsvpPage() {
         const response = await fetch(
           `/api/admin/events/${encodeURIComponent(eventId)}/rsvps?${params}`,
         );
+        if (current !== generation.current) return;
         if (!response.ok) {
           setRecordsState(responseToState(response));
           return;
         }
         const body = await readJsonResponse<AdminRsvpListResponse>(response);
+        if (current !== generation.current) return;
 
         setRecords(body.items);
         setRecordsOffset(body.offset);
@@ -122,7 +126,7 @@ export function AdminRsvpPage() {
         setSummary(body.summary);
         setRecordsState('ready');
       } catch {
-        setRecordsState('error');
+        if (current === generation.current) setRecordsState('error');
       }
     },
     [],
@@ -142,6 +146,7 @@ export function AdminRsvpPage() {
         setEvents(body.events);
         setSelectedEventId(body.events[0]?.id ?? '');
         setEventsState('ready');
+        void loadRecords(body.events[0]?.id ?? '', 'all');
       } catch {
         if (!cancelled) setEventsState('error');
       }
@@ -150,19 +155,19 @@ export function AdminRsvpPage() {
     void loadEvents();
     return () => {
       cancelled = true;
+      generation.current++;
     };
-  }, []);
-
-  useEffect(() => {
-    void loadRecords(selectedEventId, attendanceFilter, 0);
-  }, [attendanceFilter, loadRecords, selectedEventId]);
+  }, [loadRecords]);
 
   const changeFilter = (filter: 'all' | 'yes' | 'no') => {
     setAttendanceFilter(filter);
+    void loadRecords(selectedEventId, filter);
   };
 
   const deleteRecord = async (responseId: string) => {
-    if (!selectedEventId || isDeleting) return;
+    if (!selectedEventId || isDeleting || isPurging ||
+        !window.confirm(`¿Eliminar esta confirmación de ${selectedEvent?.title}? No se puede deshacer.`)) return;
+    const current = generation.current;
     setIsDeleting(responseId);
     setNotice(null);
     try {
@@ -170,34 +175,40 @@ export function AdminRsvpPage() {
         `/api/admin/events/${encodeURIComponent(selectedEventId)}/rsvps/${encodeURIComponent(responseId)}`,
         { method: 'DELETE' },
       );
+      if (current !== generation.current) return;
       if (!response.ok) {
         setNotice('No se pudo eliminar la confirmación.');
         return;
       }
-      await loadRecords(selectedEventId, attendanceFilter, recordsOffset);
+      void loadRecords(selectedEventId, attendanceFilter, records.length === 1
+        ? Math.max(0, recordsOffset - PAGE_SIZE) : recordsOffset);
       setNotice('Confirmación eliminada.');
     } catch {
-      setNotice('No se pudo eliminar la confirmación.');
+      if (current === generation.current) setNotice('No se pudo eliminar la confirmación.');
     } finally {
       setIsDeleting(null);
     }
   };
 
   const purgeExpired = async () => {
-    if (isPurging) return;
+    if (isPurging || isDeleting ||
+        !window.confirm('¿Eliminar los datos vencidos de TODOS tus eventos asignados? No se puede deshacer.')) return;
+    const current = generation.current;
     setIsPurging(true);
     setNotice(null);
     try {
       const response = await fetch('/api/admin/retention-purge', { method: 'POST' });
+      if (current !== generation.current) return;
       if (!response.ok) {
         setNotice('No se pudo ejecutar la eliminación de registros expirados.');
         return;
       }
       const body = await readJsonResponse<{ removed: number }>(response);
-      await loadRecords(selectedEventId, attendanceFilter, recordsOffset);
+      if (current !== generation.current) return;
+      void loadRecords(selectedEventId, attendanceFilter);
       setNotice(`Se eliminaron ${body.removed} registros expirados.`);
     } catch {
-      setNotice('No se pudo ejecutar la eliminación de registros expirados.');
+      if (current === generation.current) setNotice('No se pudo ejecutar la eliminación de registros expirados.');
     } finally {
       setIsPurging(false);
     }
@@ -257,7 +268,10 @@ export function AdminRsvpPage() {
           Evento
           <select
             disabled={eventsState !== 'ready' || !events.length}
-            onChange={(event) => setSelectedEventId(event.target.value)}
+            onChange={(event) => {
+              setSelectedEventId(event.target.value);
+              void loadRecords(event.target.value, attendanceFilter);
+            }}
             value={selectedEventId}
           >
             {events.length ? (
@@ -275,6 +289,7 @@ export function AdminRsvpPage() {
           Asistencia
           <select
             onChange={(event) => changeFilter(event.target.value as 'all' | 'yes' | 'no')}
+            disabled={!selectedEventId}
             value={attendanceFilter}
           >
             <option value="all">Todas</option>
@@ -297,7 +312,7 @@ export function AdminRsvpPage() {
           )}
           <button
             className="admin-rsvp__button admin-rsvp__button--ghost"
-            disabled={isPurging}
+            disabled={isPurging || Boolean(isDeleting) || !selectedEventId}
             onClick={purgeExpired}
             type="button"
           >
@@ -316,7 +331,7 @@ export function AdminRsvpPage() {
         <p className="admin-rsvp__notice">Tu cuenta no tiene eventos asignados actualmente.</p>
       ) : null}
 
-      <section className="admin-rsvp__summary" aria-label="Resumen de asistencia">
+      {recordsState === 'ready' && selectedEvent && <section className="admin-rsvp__summary" aria-label="Resumen de asistencia">
         <article>
           <strong>{summary.totalGuests}</strong>
           <span>personas confirmadas</span>
@@ -333,14 +348,14 @@ export function AdminRsvpPage() {
           <strong>{summary.absent}</strong>
           <span>no asisten</span>
         </article>
-      </section>
+      </section>}
 
       {notice ? (
         <p className="admin-rsvp__notice" role="status">
           {notice}
         </p>
       ) : null}
-      {recordsState === 'loading' ? <p role="status">Cargando confirmaciones…</p> : null}
+      {selectedEvent && recordsState === 'loading' ? <p role="status">Cargando confirmaciones…</p> : null}
       {recordsState === 'error' ? (
         <p className="admin-rsvp__notice" role="alert">
           No se pudieron cargar las confirmaciones.
@@ -376,7 +391,7 @@ export function AdminRsvpPage() {
                   <td>
                     <button
                       className="admin-rsvp__delete"
-                      disabled={isDeleting === record.id}
+                      disabled={Boolean(isDeleting) || isPurging}
                       onClick={() => void deleteRecord(record.id)}
                       type="button"
                     >

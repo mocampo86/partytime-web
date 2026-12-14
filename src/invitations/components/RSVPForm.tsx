@@ -1,6 +1,6 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import type { InvitationRSVPConfig } from '../../types/invitation';
-import { submitInvitationRsvp } from './rsvpClient';
+import { prepareAttempt, submitInvitationRsvp } from './rsvpClient';
 
 type RSVPFormMode = 'demo' | 'live';
 
@@ -72,7 +72,7 @@ export function RSVPForm({ config, eventId, mode = 'demo' }: RSVPFormProps) {
   const maxCompanions = config?.maxCompanions ?? 3;
   const [values, setValues] = useState<RsvpFormValues>(initialValues);
   const [submitState, setSubmitState] = useState<SubmitState>({ kind: 'idle' });
-  const [idempotencyKey, setIdempotencyKey] = useState('');
+  const lastAttempt = useRef<{ signature: string; key: string } | null>(null);
   const isSubmitting = submitState.kind === 'submitting';
   const isComplete = submitState.kind === 'success';
 
@@ -115,19 +115,16 @@ export function RSVPForm({ config, eventId, mode = 'demo' }: RSVPFormProps) {
       return;
     }
 
-    const currentIdempotencyKey = idempotencyKey || createIdempotencyKey();
-    if (!idempotencyKey) setIdempotencyKey(currentIdempotencyKey);
+    const attempt = prepareAttempt(eventId, {
+      guestName: values.guestName, attendance: values.attendance, companions, message: values.message,
+    }, lastAttempt.current, createIdempotencyKey);
+    lastAttempt.current = attempt;
 
     setSubmitState({ kind: 'submitting' });
     const result = await submitInvitationRsvp({
       eventId,
-      idempotencyKey: currentIdempotencyKey,
-      payload: {
-        guestName: values.guestName,
-        attendance: values.attendance,
-        companions,
-        message: values.message,
-      },
+      idempotencyKey: attempt.key,
+      payload: attempt.payload,
     });
 
     if (result.ok) {
