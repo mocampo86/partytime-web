@@ -211,10 +211,10 @@ describe('POST /api/invitations/{eventId}/rsvp', () => {
 describe('API administrativa', () => {
   it('exige Entra y el rol rsvp_admin', async () => {
     const dependencies = testDependencies();
-    const anonymous = new HttpRequest({ method: 'GET', url: 'http://localhost/api/admin/events' });
+    const anonymous = new HttpRequest({ method: 'GET', url: 'http://localhost/api/rsvp-admin/events' });
     const authenticatedWithoutRole = adminRequest(
       'GET',
-      '/admin/events',
+      '/rsvp-admin/events',
       {},
       {},
       adminUserId,
@@ -227,10 +227,18 @@ describe('API administrativa', () => {
     ).toBe(403);
   });
 
+  it('un administrador sin asignaciones recibe una lista vacía', async () => {
+    const deps = testDependencies();
+    deps.config.adminAccessMap = {};
+    const response = await handleListAdminEvents(adminRequest('GET', '/rsvp-admin/events'), undefined, deps);
+    expect(response.status).toBe(200);
+    expect(await responseJson(response)).toEqual({ events: [] });
+  });
+
   it('lista solo eventos autorizados para el administrador', async () => {
     const dependencies = testDependencies({}, [eventA, eventB]);
     const response = await handleListAdminEvents(
-      adminRequest('GET', '/admin/events'),
+      adminRequest('GET', '/rsvp-admin/events'),
       undefined,
       dependencies,
     );
@@ -257,12 +265,12 @@ describe('API administrativa', () => {
     );
 
     const allowedList = await handleListAdminRsvps(
-      adminRequest('GET', `/admin/events/${eventA.id}/rsvps`, { eventId: eventA.id }),
+      adminRequest('GET', `/rsvp-admin/events/${eventA.id}/rsvps`, { eventId: eventA.id }),
       undefined,
       dependencies,
     );
     const deniedList = await handleListAdminRsvps(
-      adminRequest('GET', `/admin/events/${eventB.id}/rsvps`, { eventId: eventB.id }),
+      adminRequest('GET', `/rsvp-admin/events/${eventB.id}/rsvps`, { eventId: eventB.id }),
       undefined,
       dependencies,
     );
@@ -290,7 +298,7 @@ describe('API administrativa', () => {
     expect(deniedList.status).toBe(404);
 
     const csv = await handleExportAdminRsvpsCsv(
-      adminRequest('GET', `/admin/events/${eventA.id}/rsvps.csv`, { eventId: eventA.id }),
+      adminRequest('GET', `/rsvp-admin/events/${eventA.id}/rsvps.csv`, { eventId: eventA.id }),
       undefined,
       dependencies,
     );
@@ -301,7 +309,7 @@ describe('API administrativa', () => {
     const deleted = await handleDeleteAdminRsvp(
       adminRequest(
         'DELETE',
-        `/admin/events/${eventA.id}/rsvps/${sampleRecord().id}`,
+        `/rsvp-admin/events/${eventA.id}/rsvps/${sampleRecord().id}`,
         { eventId: eventA.id, responseId: sampleRecord().id },
       ),
       undefined,
@@ -322,7 +330,7 @@ describe('API administrativa', () => {
     );
 
     const response = await handleExportAdminRsvpsCsv(
-      adminRequest('GET', `/admin/events/${eventA.id}/rsvps.csv`, { eventId: eventA.id }),
+      adminRequest('GET', `/rsvp-admin/events/${eventA.id}/rsvps.csv`, { eventId: eventA.id }),
       undefined,
       dependencies,
     );
@@ -348,7 +356,7 @@ describe('API administrativa', () => {
     );
 
     const response = await handleRetentionPurge(
-      adminRequest('POST', '/admin/retention-purge'),
+      adminRequest('POST', '/rsvp-admin/retention-purge'),
       undefined,
       dependencies,
     );
@@ -367,7 +375,7 @@ describe('API administrativa', () => {
     const response = await handleListAdminRsvps(
       adminRequest(
         'GET',
-        `/admin/events/${eventA.id}/rsvps`,
+        `/rsvp-admin/events/${eventA.id}/rsvps`,
         { eventId: eventA.id },
         {},
         otherAdminUserId,

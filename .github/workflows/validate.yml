@@ -25,3 +25,5 @@ jobs:
       - run: npm run build
       - run: npm run test:api
       - run: npm run build:api # Includes API typecheck
+      - name: Verify SWA build outputs
+        run: cmp public/staticwebapp.config.json dist/staticwebapp.config.json && test -s api/dist/index.js

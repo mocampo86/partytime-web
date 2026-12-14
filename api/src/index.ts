@@ -25,35 +25,35 @@ app.post('invitationsRsvp', {
 
 app.get('adminEvents', {
   authLevel: 'anonymous',
-  route: 'admin/events',
+  route: 'rsvp-admin/events',
   handler: (request: HttpRequest, context: InvocationContext) =>
     handleListAdminEvents(request, context, getDependencies()),
 });
 
 app.get('adminRsvps', {
   authLevel: 'anonymous',
-  route: 'admin/events/{eventId}/rsvps',
+  route: 'rsvp-admin/events/{eventId}/rsvps',
   handler: (request: HttpRequest, context: InvocationContext) =>
     handleListAdminRsvps(request, context, getDependencies()),
 });
 
 app.get('adminRsvpsCsv', {
   authLevel: 'anonymous',
-  route: 'admin/events/{eventId}/rsvps.csv',
+  route: 'rsvp-admin/events/{eventId}/rsvps.csv',
   handler: (request: HttpRequest, context: InvocationContext) =>
     handleExportAdminRsvpsCsv(request, context, getDependencies()),
 });
 
 app.deleteRequest('adminRsvpDelete', {
   authLevel: 'anonymous',
-  route: 'admin/events/{eventId}/rsvps/{responseId}',
+  route: 'rsvp-admin/events/{eventId}/rsvps/{responseId}',
   handler: (request: HttpRequest, context: InvocationContext) =>
     handleDeleteAdminRsvp(request, context, getDependencies()),
 });
 
 app.post('adminRetentionPurge', {
   authLevel: 'anonymous',
-  route: 'admin/retention-purge',
+  route: 'rsvp-admin/retention-purge',
   handler: (request: HttpRequest, context: InvocationContext) =>
     handleRetentionPurge(request, context, getDependencies()),
 });

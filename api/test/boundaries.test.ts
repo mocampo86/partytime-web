@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { HttpRequest } from '@azure/functions';
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { app, HttpRequest, InvocationContext, type HttpFunctionOptions } from '@azure/functions';
+import { describe, expect, it, vi } from 'vitest';
+import * as runtime from '../src/dependencies.js';
 import {
-  handleDeleteAdminRsvp, handleExportAdminRsvpsCsv, handleListAdminEvents,
-  handleListAdminRsvps, handleRetentionPurge, handleSubmitRsvp,
+  handleDeleteAdminRsvp, handleExportAdminRsvpsCsv, handleListAdminRsvps, handleSubmitRsvp,
 } from '../src/handlers.js';
 import { InMemoryRsvpStore } from '../src/memoryStore.js';
 import { adminRequest, adminUserId, eventA, eventB, rsvpRequest, sampleRecord, testDependencies } from './helpers.js';
@@ -11,25 +12,55 @@ import { adminRequest, adminUserId, eventA, eventB, rsvpRequest, sampleRecord, t
 const payload = { guestName: 'Persona invitada', attendance: 'yes', companions: 1, message: '' };
 
 describe('frontera administrativa', () => {
-  it.each([
-    handleListAdminEvents, handleListAdminRsvps, handleExportAdminRsvpsCsv,
-    handleDeleteAdminRsvp, handleRetentionPurge,
-  ])('rechaza peticiones antes de acceder al almacenamiento', async (handler) => {
+  it('protege cada registro HTTP privado en SWA y en la Function antes de tocar storage', async () => {
     const deps = testDependencies();
+    const registry: { method: string; options: HttpFunctionOptions }[] = [];
+    const rules = JSON.parse(readFileSync('../public/staticwebapp.config.json', 'utf8')).routes as {
+      route: string; methods?: string[]; allowedRoles?: string[];
+    }[];
+    const storeCalls = (['listRsvps', 'deleteRsvp', 'purgeExpired', 'hitRateLimit', 'createRsvp'] as const)
+      .map(key => vi.spyOn(deps.store, key));
     const params = { eventId: eventA.id, responseId: sampleRecord().id };
-    for (const principal of [undefined, 'invalid', Buffer.from(JSON.stringify({
-      identityProvider: 'github', userId: adminUserId, userRoles: ['authenticated', 'rsvp_admin'],
-    })).toString('base64')]) {
-      const request = new HttpRequest({
-        method: 'GET', url: 'http://localhost/api/admin', params,
-        headers: principal ? { 'x-ms-client-principal': principal } : {},
-      });
-      expect((await handler(request, undefined, deps)).status).toBe(401);
+    try {
+      vi.spyOn(runtime, 'createRuntimeDependencies').mockReturnValue(deps);
+      for (const [name, method] of [['get', 'GET'], ['post', 'POST'], ['deleteRequest', 'DELETE']] as const) {
+        vi.spyOn(app, name).mockImplementation((_name, options) => { registry.push({ method, options }); });
+      }
+      await import('../src/index.js');
+      expect(registry.map(({ method, options }) => `${method} ${options.route}`).sort()).toEqual([
+        'POST invitations/{eventId}/rsvp', 'GET rsvp-admin/events', 'GET rsvp-admin/events/{eventId}/rsvps',
+        'GET rsvp-admin/events/{eventId}/rsvps.csv', 'DELETE rsvp-admin/events/{eventId}/rsvps/{responseId}',
+        'POST rsvp-admin/retention-purge',
+      ].sort());
+      for (const { method, options } of registry) {
+        const path = `/api/${options.route}`.replace('{eventId}', params.eventId).replace('{responseId}', params.responseId);
+        const rule = rules.find(r => (!r.methods || r.methods.includes(method)) &&
+          (r.route.endsWith('*') ? path.startsWith(r.route.slice(0, -1)) : path === r.route));
+        if (options.route === 'invitations/{eventId}/rsvp') {
+          expect(rule?.allowedRoles ?? ['anonymous']).toContain('anonymous');
+          continue;
+        }
+        expect(rule?.allowedRoles, path).toEqual(['rsvp_admin']);
+        const invoke = async (request: HttpRequest) =>
+          (await options.handler(request, new InvocationContext()) as { status: number }).status;
+        deps.config.managedSwaIngress = true;
+        for (const principal of [undefined, 'invalid', Buffer.from(JSON.stringify({
+          identityProvider: 'github', userId: adminUserId, userRoles: ['authenticated', 'rsvp_admin'],
+        })).toString('base64')]) {
+          expect(await invoke(new HttpRequest({ method, url: `http://localhost${path}`, params,
+            headers: principal ? { 'x-ms-client-principal': principal } : {},
+          })), path).toBe(401);
+        }
+        const privatePath = path.slice('/api'.length);
+        expect(await invoke(adminRequest(method, privatePath, params, {}, adminUserId, ['rsvp_admin']))).toBe(401);
+        expect(await invoke(adminRequest(method, privatePath, params, {}, adminUserId, ['authenticated']))).toBe(403);
+        deps.config.managedSwaIngress = false;
+        expect(await invoke(adminRequest(method, privatePath, params))).toBe(403);
+      }
+      for (const spy of storeCalls) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
     }
-    const noRole = adminRequest('GET', '/admin', params, {}, adminUserId, ['authenticated']);
-    expect((await handler(noRole, undefined, deps)).status).toBe(403);
-    deps.config.managedSwaIngress = false;
-    expect((await handler(adminRequest('GET', '/admin', params), undefined, deps)).status).toBe(403);
   });
 
   it.each([handleListAdminRsvps, handleExportAdminRsvpsCsv, handleDeleteAdminRsvp])(
