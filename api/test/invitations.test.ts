@@ -1,7 +1,11 @@
+import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { TableClient } from '@azure/data-tables';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authorizeAdmin } from '../src/auth.js';
+import { summarize } from '../src/invitations/list.js';
 import { assertDynamicId, validSlug, validateContent, type EditableInvitation } from '../src/invitations/model.js';
 import { parseInvitation } from '../src/invitations/parse.js';
 import { MemoryInvitationStorage, StoredInvitations } from '../src/invitations/repository.js';
@@ -12,9 +16,9 @@ const staticRoot = '../src/data/invitations';
 const pilot = JSON.parse(readFileSync(`${staticRoot}/events/prueba-rsvp.json`, 'utf8'));
 const { eventId: pilotId, status: _status, ...content } = pilot;
 const draft: EditableInvitation = { ...content, slug: 'nuevo-evento', schemaVersion: 1, timeZone: 'America/Montevideo' };
-const caller = (roles: string[], provider = 'aad') => ({ headers: new Headers({
+const caller = (roles: string[], provider = 'aad', userId = 'test-operator') => ({ headers: new Headers({
   'x-ms-client-principal': Buffer.from(JSON.stringify({
-    userId: 'test-operator', userRoles: roles, identityProvider: provider,
+    userId, userRoles: roles, identityProvider: provider,
   })).toString('base64'),
 }) });
 const operator = caller(['authenticated', 'invitation_admin']);
@@ -115,6 +119,19 @@ describe('catálogo privado v1', () => {
     await expect(repo.create(operator, draft)).rejects.toMatchObject({ reason: 'conflict' });
   });
 
+  it('conserva el publicador de la versión vigente después de una edición posterior', async () => {
+    const repo = repository();
+    const publisher = caller(['authenticated', 'invitation_admin'], 'aad', 'publisher');
+    const editor = caller(['authenticated', 'invitation_admin'], 'aad', 'editor');
+    const created = await repo.create(publisher, draft);
+    const published = await repo.edit(publisher, created.record.eventId, created.etag, { kind: 'publish' });
+    const saved = await repo.edit(editor, created.record.eventId, published.etag, {
+      kind: 'save', content: { ...draft, event: { ...draft.event, title: 'Edición posterior' } },
+    });
+    expect(saved.record).toMatchObject({ publishedBy: 'publisher', updatedBy: 'editor', publicationVersion: 1 });
+    expect((await repo.inspect(editor, created.record.eventId))?.record).toMatchObject({ publishedBy: 'publisher', updatedBy: 'editor' });
+  });
+
   it('no publica un borrador incompleto ni modifica su ETag al rechazarlo', async () => {
     const repo = repository();
     const { time: _time, utcOffset: _offset, ...event } = draft.event;
@@ -137,7 +154,27 @@ describe('catálogo privado v1', () => {
     const edits = await Promise.allSettled(['publish', 'archive'].map(kind =>
       repo.edit(operator, loser.record.eventId, loser.etag, { kind: kind as 'publish' | 'archive' })));
     expect(edits.filter(r => r.status === 'fulfilled')).toHaveLength(1);
-    expect(edits.find(r => r.status === 'rejected')).toMatchObject({ reason: { reason: 'conflict' } });
+    expect(edits.find(r => r.status === 'rejected')).toMatchObject({ reason: { reason: 'stale' } });
+  });
+
+  it('aplica el filtro de estado antes de paginar', async () => {
+    const ids = [
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000003',
+    ];
+    const repo = new StoredInvitations(new MemoryInvitationStorage(), true, () => ids.shift()!);
+    const first = await repo.create(operator, { ...draft, slug: 'pagina-a' });
+    const second = await repo.create(operator, { ...draft, slug: 'pagina-b' });
+    const third = await repo.create(operator, { ...draft, slug: 'pagina-c' });
+    await repo.edit(operator, second.record.eventId, second.etag, { kind: 'publish' });
+
+    expect(await repo.list(operator, { limit: 2, state: 'draft' })).toEqual({
+      items: [expect.objectContaining({ eventId: first.record.eventId }), expect.objectContaining({ eventId: third.record.eventId })],
+    });
+    expect(await repo.list(operator, { limit: 2, state: 'published' })).toEqual({
+      items: [expect.objectContaining({ eventId: second.record.eventId })],
+    });
   });
 
   it('separa ambos permisos y falla antes de leer o escribir el repositorio', async () => {
@@ -160,6 +197,60 @@ describe('catálogo privado v1', () => {
 });
 
 describe('adaptador Invitations de Table Storage', () => {
+  it('continúa tras una página vacía sin adelantar lecturas ni releer filas proyectadas', async () => {
+    const repo = repository();
+    const legacy = (await repo.create(operator, draft)).record;
+    const current = (await repo.create(operator, { ...draft, slug: 'otro-resumen' })).record;
+    const cursor = Buffer.from(JSON.stringify({ nextPartitionKey: 'invitations-v1', nextRowKey: 'event:' + legacy.eventId })).toString('base64');
+    const next = vi.fn()
+      .mockResolvedValueOnce({ value: Object.assign([], { continuationToken: cursor }) })
+      .mockResolvedValueOnce({ value: [{ eventId: legacy.eventId, state: 'draft' }, summarize(current)] });
+    const byPage = vi.fn(() => ({ next }));
+    const listEntities = vi.fn((_query: { queryOptions: { filter: string; select: string[] } }) => ({ byPage }));
+    const getEntity = vi.fn().mockResolvedValue({ ...encodeRecord(legacy), etag: '"legacy"' });
+    const table = new TableInvitationStorage({ listEntities, getEntity } as unknown as TableClient);
+    const options = { state: 'draft', limit: 50 } as const;
+    await expect(table.list({ ...options, limit: 51 })).rejects.toMatchObject({ reason: 'invalid' });
+    expect(listEntities).not.toHaveBeenCalled();
+    const first = await table.list(options);
+    expect(first).toEqual({ items: [], continuationToken: expect.any(String) });
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(getEntity).not.toHaveBeenCalled();
+    const continuationToken = first.continuationToken!;
+    await expect(table.list({ ...options, state: 'published', continuationToken })).rejects.toMatchObject({ reason: 'invalid' });
+    expect(await table.list({ ...options, continuationToken })).toEqual({ items: [summarize(legacy), summarize(current)] });
+    expect(byPage.mock.calls).toEqual([[{ maxPageSize: 50 }], [{ maxPageSize: 50, continuationToken: cursor }]]);
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(getEntity.mock.calls).toEqual([['invitations-v1', `event:${legacy.eventId}`]]);
+    for (const [query] of listEntities.mock.calls) {
+      expect(query.queryOptions.filter).toBe("PartitionKey eq 'invitations-v1' and RowKey ge 'event:' and RowKey lt 'event;' and state eq 'draft'");
+      expect(query.queryOptions.select).not.toContain('draftJson');
+      expect(query.queryOptions.select).not.toContain('publishedJson');
+    }
+  });
+
+  it('envía el ETag débil exacto en If-Match del lote y no reintenta un 503 de transporte', async () => {
+    const etag = `W/"datetime'2026-12-15T00%3A10%3A00.1234567Z'"`;
+    const validators: string[] = [];
+    const server = createServer(async (req, res) => {
+      let batch = '';
+      for await (const chunk of req) batch += chunk;
+      validators.push(/^if-match:[ \t]*([^\r\n]*)/im.exec(batch)?.[1] ?? '');
+      res.writeHead(503, { 'Retry-After': '0' }).end();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const { port } = server.address() as AddressInfo;
+      const table = TableInvitationStorage.fromConnectionString(
+        `DefaultEndpointsProtocol=http;AccountName=localinvites;AccountKey=${Buffer.alloc(32, 1).toString('base64')};TableEndpoint=http://127.0.0.1:${port}/localinvites;`);
+      const { record } = await repository().create(operator, draft);
+      await expect(table.commit(record, etag)).rejects.toMatchObject({ reason: 'unacknowledged' });
+      expect(validators).toEqual([etag]);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
   it.skipIf(process.env.TEST_INVITATIONS_AZURITE !== '1')('verifica transacciones reales en loopback', async () => {
     const connection = `DefaultEndpointsProtocol=http;AccountName=localinvites;AccountKey=${Buffer.alloc(32, 1).toString('base64')};TableEndpoint=http://127.0.0.1:18772/localinvites;`;
     const client = TableClient.fromConnectionString(connection, 'Invitations', { allowInsecureConnection: true });
@@ -175,7 +266,7 @@ describe('adaptador Invitations de Table Storage', () => {
     const saves = await Promise.allSettled(['a', 'b'].map(suffix => repo.edit(operator, uuid, active.etag,
       { kind: 'save', content: { ...input, slug: `${input.slug}-${suffix}` } })));
     expect(saves.filter(s => s.status === 'fulfilled')).toHaveLength(1);
-    expect(saves.find(s => s.status === 'rejected')).toMatchObject({ reason: { reason: 'conflict' } });
+    expect(saves.find(s => s.status === 'rejected')).toMatchObject({ reason: { reason: 'stale' } });
     const saved = saves.find(s => s.status === 'fulfilled')!.value;
     expect(await repo.published(input.slug)).toMatchObject({ eventId: uuid });
     const next = await repo.edit(operator, uuid, saved.etag, { kind: 'publish' });
@@ -190,9 +281,10 @@ describe('adaptador Invitations de Table Storage', () => {
     const a = await repo.create(operator, draft);
     const uuid = a.record.eventId;
     const active = await repo.edit(operator, uuid, a.etag, { kind: 'publish' });
+    expect(active.record).toMatchObject({ publishedBy: 'test-operator' });
     const row = encodeRecord(active.record);
     expect(decodeRecord(uuid, row)).toEqual(active.record);
-    for (const change of [{ schemaVersion: 2 }, { eventId: id }, { publishedJson: '{' }, { publicationVersion: 0 }]) {
+    for (const change of [{ schemaVersion: 2 }, { eventId: id }, { publishedJson: '{' }, { publicationVersion: 0 }, { publishedBy: '' }]) {
       expect(() => decodeRecord(uuid, { ...row, ...change })).toThrow();
     }
     const table = TableInvitationStorage.fromConnectionString('UseDevelopmentStorage=true');
@@ -217,7 +309,7 @@ describe('adaptador Invitations de Table Storage', () => {
     ]);
     for (const statusCode of [409, 412]) {
       transaction.mockRejectedValueOnce({ statusCode });
-      await expect(table.commit(record, undefined, draft.slug)).rejects.toMatchObject({ reason: 'conflict' });
+      await expect(table.commit(record, undefined, draft.slug)).rejects.toMatchObject({ reason: statusCode === 412 ? 'stale' : 'conflict' });
     }
     for (const subResponses of [
       [{ status: 204 }, { status: 204 }],

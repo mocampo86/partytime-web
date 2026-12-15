@@ -1,5 +1,6 @@
 import { app, type HttpRequest, type InvocationContext } from '@azure/functions';
 import { createRuntimeDependencies, type ApiDependencies } from './dependencies.js';
+import { adminRoutes, invitationAdmin } from './invitations/admin.js';
 import {
   handleDeleteAdminRsvp,
   handleExportAdminRsvpsCsv,
@@ -10,6 +11,14 @@ import {
 } from './handlers.js';
 
 let dependencies: ApiDependencies | undefined;
+
+for (const key of Object.keys(adminRoutes) as (keyof typeof adminRoutes)[]) {
+  const [method, suffix] = adminRoutes[key];
+  app.http(`invitationAdmin_${key}`, {
+    authLevel: 'anonymous', methods: [method], route: `invitation-admin/invitations${suffix}`,
+    handler: (request, context) => invitationAdmin(key, request, undefined, undefined, context),
+  });
+}
 
 function getDependencies() {
   dependencies ??= createRuntimeDependencies();

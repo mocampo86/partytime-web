@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { authorizeInvitationAdmin } from '../auth.js';
+import { encodeCursor, readCursor, summarize, type ListOptions, type Page } from './list.js';
 import { assertDynamicId, InvitationError, validateContent, validSlug, type EditableInvitation, type InvitationRecord } from './model.js';
 
 type Caller = { headers: Headers };
@@ -7,6 +8,7 @@ type Entry = { record: InvitationRecord; etag: string };
 type Mutation = { kind: 'save'; content: EditableInvitation } | { kind: 'publish' | 'archive' };
 
 export interface InvitationRepository {
+  list(caller: Caller, options: ListOptions): Promise<Page>;
   create(caller: Caller, content: EditableInvitation): Promise<Entry>;
   edit(caller: Caller, eventId: string, etag: string, change: Mutation): Promise<Entry>;
   inspect(caller: Caller, eventId: string): Promise<Entry | undefined>;
@@ -16,6 +18,7 @@ export interface InvitationRepository {
 
 // Both implementations commit the aggregate and an optional insert-only slug claim atomically.
 export interface InvitationStorage {
+  list(options: ListOptions): Promise<Page>;
   load(id: string): Promise<Entry | undefined>;
   owner(slug: string): Promise<string | undefined>;
   commit(record: InvitationRecord, previous: string | undefined, claim?: string): Promise<string>;
@@ -37,13 +40,18 @@ export class StoredInvitations implements InvitationRepository {
     return this.storage.load(id);
   }
 
+  async list(caller: Caller, options: ListOptions) {
+    this.operator(caller);
+    return this.storage.list(options);
+  }
+
   async inspectSlug(caller: Caller, slug: string) {
     this.operator(caller);
     if (!validSlug(slug)) throw new InvitationError('invalid');
     const eventId = await this.storage.owner(slug);
     if (!eventId) return undefined;
     const entry = await this.storage.load(eventId);
-    if (!entry) throw new InvitationError('invalid');
+    if (!entry) throw new InvitationError('inconsistent');
     return { eventId, entry };
   }
 
@@ -72,7 +80,7 @@ export class StoredInvitations implements InvitationRepository {
     assertDynamicId(id);
     const current = await this.storage.load(id);
     if (!current) throw new InvitationError('not-found');
-    if (!etag || etag === '*' || etag !== current.etag) throw new InvitationError('conflict');
+    if (!etag || etag === '*' || etag !== current.etag) throw new InvitationError('stale');
     if (current.record.state === 'archived') throw new InvitationError('archived');
     const record = { ...current.record, updatedBy, updatedAt: new Date().toISOString() };
     let claim: string | undefined;
@@ -91,6 +99,7 @@ export class StoredInvitations implements InvitationRepository {
         record.published = validateContent(record.draft, id, 'published');
         record.state = 'published';
         record.publishedAt = record.updatedAt;
+        record.publishedBy = updatedBy;
         record.publicationVersion++;
         break;
       case 'archive':
@@ -110,11 +119,22 @@ export class MemoryInvitationStorage implements InvitationStorage {
   async load(id: string) { return structuredClone(this.records.get(id)); }
   async owner(slug: string) { return this.claims.get(slug); }
 
+  async list(options: ListOptions): Promise<Page> {
+    const cursor = readCursor(options);
+    if (cursor) assertDynamicId(cursor);
+    const ids = [...this.records.keys()].sort()
+      .filter(id => (!options.state || this.records.get(id)!.record.state === options.state) && (!cursor || id > cursor));
+    const page = ids.slice(0, options.limit);
+    const items = page.map(id => summarize(this.records.get(id)!.record));
+    return { items, ...(ids.length > page.length && {
+      continuationToken: encodeCursor(page[page.length - 1]!, options.state),
+    }) };
+  }
+
   async commit(record: InvitationRecord, previous: string | undefined, claim?: string) {
-    if (this.records.get(record.eventId)?.etag !== previous || (claim && this.claims.has(claim))) {
-      throw new InvitationError('conflict');
-    }
-    const etag = randomUUID();
+    if (this.records.get(record.eventId)?.etag !== previous) throw new InvitationError(previous ? 'stale' : 'conflict');
+    if (claim && this.claims.has(claim)) throw new InvitationError('conflict');
+    const etag = `"${randomUUID()}"`;
     const entry = structuredClone({ record, etag });
     if (claim) this.claims.set(claim, record.eventId);
     this.records.set(record.eventId, entry);

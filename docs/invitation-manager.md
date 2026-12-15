@@ -1,88 +1,361 @@
-# Gestor de invitaciones: arquitectura v1
+# Gestor de invitaciones: arquitectura y API administrativa v1
 
-Esta fase incorpora un dominio y dos adaptadores de persistencia **sin activarlos**. No hay pantalla, trigger HTTP, lectura dinámica desde React, subida de archivos ni aprovisionamiento. Desplegar este código no pide una tabla nueva y no cambia los eventos aceptados por el RSVP.
+Esta fase incorpora la **API privada** del gestor de invitaciones. Permite a operadores de PartyTime crear borradores, editarlos, publicar snapshots internos, archivarlos y previsualizar el borrador. **No** incorpora panel visual, resolución pública de invitaciones dinámicas, carga de fotografías o música, migración de invitaciones estáticas ni cambios en el RSVP.
 
-## Contratos y flujo
+Publicar en esta fase significa persistir un snapshot inmutable dentro del agregado privado. **No significa habilitar una URL pública dinámica.** Las invitaciones basadas en archivos JSON, la demo, el piloto RSVP, las URLs actuales y las rutas `/api/rsvp-admin/` siguen siendo la fuente operativa existente.
 
-El cargador Vite sigue leyendo los JSON de `src/data/invitations/{events,demos}`. Esos archivos son la única fuente de slugs/UUID estáticos: `api/scripts/generate-static-invitation-slugs.mjs` los recorre en `prebuild`, `pretest` y `pretypecheck` de la API y genera `api/src/invitations/staticSlugs.generated.ts` (ignorado por git). Functions compila ese artefacto sin depender de `import.meta.glob` ni leer el frontend en runtime. La parte pura del validador y los tipos de contenido viven en `api/src/invitations/{parse,content,names}.ts`: así entran en la compilación autónoma de Functions y React usa los mismos campos sin importar Azure, Node ni el repositorio. El registro visual y el componente Rose Gold permanecen en el frontend. La UI sigue recibiendo `Invitation`. Los archivos estáticos no necesitan convertirse a v1.
+## Arquitectura
+
+```text
+Operador PartyTime
+  -> Microsoft Entra + rol invitation_admin en Static Web Apps
+  -> /api/invitation-admin/* (proxy administrado de SWA)
+  -> Azure Functions Node.js 22 (api/)
+  -> tabla Invitations en Azure Table Storage
+
+Invitados/RSVP existente
+  -> rutas públicas estáticas y /api/invitations/{eventId}/rsvp
+  -> tablas Rsvps y RsvpRateLimits
+```
+
+Las dependencias del gestor se inicializan de forma diferida e independiente del RSVP. Importar o registrar las Functions del gestor no crea la tabla ni consulta Storage. Si la tabla `Invitations` no existe, los endpoints del gestor responden `503 storage_unavailable`, pero el registro del host y las rutas RSVP no quedan bloqueados.
+
+El cargador Vite sigue leyendo los JSON de `src/data/invitations/{events,demos}`. Esos archivos son la única fuente de slugs/UUID estáticos: `api/scripts/generate-static-invitation-slugs.mjs` los recorre en `prebuild`, `pretest` y `pretypecheck` de la API y genera `api/src/invitations/staticSlugs.generated.ts` (ignorado por git). Functions compila ese artefacto sin depender de `import.meta.glob` ni leer el frontend en runtime. El workflow de SWA usa el checkout completo y ejecuta `npm ci && npm run build` en `api`; se verificó localmente que, partiendo sin el archivo generado, ese mismo comando lo regenera byte por byte igual. Si el proceso de build cambiara a copiar `api/` fuera del checkout completo, esta dependencia debe revisarse antes de desplegar.
+
+## Modelo y ciclo de vida
 
 | Nivel | Campos y responsabilidad |
 | --- | --- |
 | Identidad | `eventId`: UUID generado por el servidor al crear; no forma parte del contenido editable. Es también la futura clave RSVP. |
-| Contenido v1 | `schemaVersion`, `slug`, `templateId`, `event` (tipo, título, protagonistas en `hostName`, fecha, hora, offset, sede y enlace), zona IANA canónica `timeZone`, `additionalLocations` opcionales. Se calcula un instante UTC con `date`, `time` y `utcOffset`, se vuelve a convertir a campos numéricos de la zona y debe reproducir exactamente fecha, hora, segundos cero y offset. |
-| Presentación | `theme`, `features`, `content`, `gallery`, `music`, `rsvp`, `seo` reutilizan el contrato existente. El parser proyecta los campos conocidos, no conserva un JSON arbitrario del navegador. Una plantilla desconocida no es publicable; `schemaVersion` versiona el documento, no el código React. |
-| Agregado privado | `draft`, último snapshot `published`, `state`, `publicationVersion`, `createdAt`, `updatedAt`, `publishedAt` y `updatedBy`. Fechas UTC del servidor y último `userId` SWA validado, nunca correo ni identidad recibida del formulario. ETag opaco fuera del contenido. No es un historial de auditoría. |
-
-`StoredInvitations` implementa `InvitationRepository`. `inspect` devuelve el agregado a un operador; sirve para edición y futura previsualización privada sin escribir un estado `preview`. `published(slug)` devuelve únicamente una proyección del snapshot activo, nunca el agregado, ETag, fechas administrativas, operador ni un borrador. Es un método interno, no un endpoint.
+| Contenido v1 | `schemaVersion`, `slug`, `templateId`, `event` (tipo, título, protagonistas en `hostName`, fecha, hora, offset, sede y enlace), zona IANA canónica `timeZone`, `additionalLocations` opcionales. |
+| Presentación | `theme`, `features`, `content`, `gallery`, `music`, `rsvp`, `seo` reutilizan el contrato existente. El parser proyecta los campos conocidos; no conserva JSON arbitrario del navegador. Una plantilla desconocida no es publicable. |
+| Agregado privado | `draft`, último snapshot `published`, `state`, `publicationVersion`, `createdAt`, `updatedAt`, `publishedAt`, `publishedBy` (presente en publicaciones nuevas) y `updatedBy`. Fechas UTC del servidor y últimos `userId` SWA validados, nunca correo ni identidad recibida del formulario. ETag opaco fuera del contenido. No es un historial de auditoría. |
 
 | Operación | Resultado |
 | --- | --- |
 | Crear | Nuevo UUID, `draft`, versión pública 0, sin copia pública. El borrador puede omitir hora/sede; requiere un contenido mínimo válido. |
-| Guardar | Reemplaza el borrador. Si la invitación ya está publicada conserva su estado, versión, fecha y URL públicas anteriores. |
-| Publicar o republicar | Revalida con las reglas de publicación, copia el borrador, incrementa versión y cambia slug visible en el mismo commit. No modifica su UUID. |
-| Archivar | Desde borrador o publicada, deja de resolverse públicamente. Estado terminal en v1; conserva las referencias privadas y la última publicación si existía. No borra confirmaciones. |
+| Guardar | Reemplazo completo del borrador. Si la invitación ya está publicada conserva su estado, versión, fecha y snapshot públicos anteriores. |
+| Publicar o republicar | Revalida con las reglas de publicación, copia el borrador, incrementa versión y registra `publishedAt`/`publishedBy` en el mismo commit. No modifica el UUID ni habilita una URL pública dinámica. |
+| Archivar | Desde borrador o publicada, deja de resolverse en una futura lectura pública. Estado terminal en v1; conserva las referencias privadas y la última publicación si existía. No borra confirmaciones RSVP ni el agregado. |
 
-Toda edición, publicación o archivo exige el ETag exacto leído. No se acepta `*`. Ante conflicto se relee y se pide al operador reconciliar cambios; no reintentar a ciegas.
+Toda edición, publicación o archivo exige el ETag exacto leído. No se acepta `*`. Ante conflicto se relee y se pide al operador reconciliar cambios; no reintentar a ciegas. `updatedBy` identifica la última mutación del agregado; no sustituye una auditoría histórica por versión.
 
 ### Tiempo local y DST
 
-`timeZone` debe ser un nombre IANA canónico aceptado por ICU en la forma exacta devuelta por el runtime (`America/Montevideo`, no una variante con otra capitalización ni un alias). `time` y `utcOffset` son indivisibles: un borrador puede omitir ambos, pero no informar solo uno. La validación no interpreta textos como `GMT-03:00`; usa `Intl` únicamente para obtener campos numéricos de calendario del instante en la zona y exige una conversión de ida y vuelta exacta. Así se rechazan horarios que no existen al adelantar el reloj y offsets que no corresponden a ese instante. En un horario ambiguo al atrasar el reloj, el offset explícito es la política de desambiguación: se acepta únicamente si selecciona una ocurrencia real; ambas ocurrencias pueden ser válidas con sus respectivos offsets y cualquier otro offset se rechaza. Las reglas dependen de la base IANA/ICU del runtime Node aprobado. El snapshot conserva el offset validado; si cambia una ley horaria, una reedición futura debe revalidar y corregirlo explícitamente.
+`timeZone` debe ser un nombre IANA canónico aceptado por ICU en la forma exacta devuelta por el runtime (`America/Montevideo`, no una variante con otra capitalización ni un alias). `time` y `utcOffset` son indivisibles: un borrador puede omitir ambos, pero no informar solo uno. La validación calcula el instante UTC, lo convierte nuevamente a campos numéricos de la zona y exige coincidencia exacta de fecha, hora, segundos cero y offset. Así se rechazan horarios que no existen al adelantar el reloj y offsets incorrectos. En un horario ambiguo al atrasar el reloj, el offset explícito es la política de desambiguación: solo se acepta si selecciona una ocurrencia real. Las reglas dependen de la base IANA/ICU del runtime Node aprobado.
 
-### Escritura confirmada sin respuesta
+## API administrativa
 
-Una escritura no se reintenta automáticamente. El adaptador devuelve `unacknowledged` cuando no hay respuesta de transporte, hay un error 5xx, otro resultado no definitivo, el lote no tiene exactamente una subrespuesta exitosa por operación o no devuelve el ETag de la primera operación: desde el cliente no se puede distinguir una escritura aplicada de una rechazada. Los 409/412 siguen siendo `conflict`; solo errores de validación, autenticación o ausencia claramente anteriores a la escritura se propagan sin tratarlos como aplicados. No se usa `getResponseForEntity` para adivinar filas cuando el servicio omite `RowKey` en el cuerpo del lote.
+Todas las rutas están registradas con el prefijo `invitation-admin/`; no se usa el prefijo reservado `admin/`. Las siete Functions usan `authLevel: anonymous` porque la autenticación de entrada la realiza SWA; cada handler y el repositorio vuelven a exigir la frontera administrada, Microsoft Entra y `invitation_admin`.
+
+| Operación | Cuerpo/cabeceras | Respuesta principal |
+| --- | --- | --- |
+| `GET /api/invitation-admin/invitations` | `limit` opcional 1–50 (predeterminado 20), `state=draft|published|archived`, `continuationToken` | `200 { items, continuationToken? }` |
+| `GET /api/invitation-admin/invitations?slug=<slug>` | No combinable con otros parámetros | `200 { record, etag }` o `404`; uso reservado para reconciliación por slug |
+| `POST /api/invitation-admin/invitations` | `Content-Type: application/json`; contenido editable completo | `201 { eventId, etag }` y cabecera `ETag` |
+| `GET /api/invitation-admin/invitations/{id}` | UUID dinámico | `200 { record, etag }` y cabecera `ETag` |
+| `PUT /api/invitation-admin/invitations/{id}` | `If-Match`; contenido editable completo, no patch | `200 { eventId, etag }` |
+| `POST /api/invitation-admin/invitations/{id}/publish` | `If-Match`; sin cuerpo | `200 { eventId, etag }` |
+| `POST /api/invitation-admin/invitations/{id}/archive` | `If-Match`; sin cuerpo | `200 { eventId, etag }` |
+| `GET /api/invitation-admin/invitations/{id}/preview` | UUID dinámico | `200 { invitation }` con el borrador adaptado al futuro renderizador |
+
+Todas las respuestas de la API administrativa llevan `Cache-Control: no-store`. La previsualización no crea rutas públicas, tokens temporales ni HTML embebido. Devuelve el borrador actual como `{ ...draft, eventId, status: "draft" }`; las fechas administrativas, ETag, operador y snapshot publicado no forman parte de esa proyección.
+
+### Ejemplos
+
+En los ejemplos se omiten las cookies/cabeceras de la sesión SWA por brevedad; ninguno puede ejecutarse con un principal fabricado fuera de la frontera administrada.
+
+Listado:
+
+```http
+GET /api/invitation-admin/invitations?state=published&limit=20
+```
+
+```json
+{
+  "items": [
+    {
+      "eventId": "11111111-1111-4111-8111-111111111111",
+      "title": "XV de ejemplo",
+      "hostName": "Nombre ficticio",
+      "eventType": "XV años",
+      "templateId": "rose-gold",
+      "slug": "xv-ejemplo",
+      "date": "2027-12-18",
+      "state": "published",
+      "createdAt": "2026-12-15T00:00:00.000Z",
+      "updatedAt": "2026-12-15T00:10:00.000Z",
+      "publishedAt": "2026-12-15T00:05:00.000Z",
+      "publicationVersion": 1,
+      "pendingChanges": true
+    }
+  ],
+  "continuationToken": "token-opaco-opcional"
+}
+```
+
+`pendingChanges` indica que el borrador difiere del snapshot publicado. Es verdadero para un borrador nunca publicado y falso en registros archivados. El listado nunca incluye `draftJson`, `publishedJson`, galería, textos completos ni `updatedBy`.
+
+Creación (cuerpo abreviado):
+
+```http
+POST /api/invitation-admin/invitations
+Content-Type: application/json
+```
+
+```json
+{
+  "schemaVersion": 1,
+  "slug": "xv-ejemplo",
+  "templateId": "rose-gold",
+  "timeZone": "America/Montevideo",
+  "event": {
+    "title": "XV de ejemplo",
+    "hostName": "Nombre ficticio",
+    "eventType": "XV años",
+    "date": "2027-12-18",
+    "time": "20:00",
+    "utcOffset": "-03:00"
+  },
+  "features": {
+    "opening": false,
+    "music": false,
+    "countdown": true,
+    "eventDetails": true,
+    "location": false,
+    "gallery": false,
+    "rsvp": false,
+    "dressCode": false,
+    "gifts": false,
+    "accommodation": false,
+    "transport": false,
+    "collaborativePlaylist": false,
+    "partyPic": false,
+    "share": false
+  }
+}
+```
+
+```json
+{
+  "eventId": "11111111-1111-4111-8111-111111111111",
+  "etag": "W/\"datetime'2026-12-15T00%3A10%3A00.0000000Z'\""
+}
+```
+
+El cliente no puede enviar `eventId`, `status`, `state`, `createdAt`, `updatedAt`, `publishedAt`, `publishedBy`, `updatedBy`, `publicationVersion`, `published` ni campos administrativos desconocidos. El servidor genera el UUID y las fechas. El cuerpo HTTP no puede superar **96 KiB**; además cada snapshot validado queda limitado a **60 KiB UTF-16** para respetar el máximo de propiedad de Tables.
+
+Detalle:
+
+```json
+{
+  "record": {
+    "eventId": "11111111-1111-4111-8111-111111111111",
+    "state": "published",
+    "draft": { "schemaVersion": 1, "slug": "xv-ejemplo" },
+    "published": { "schemaVersion": 1, "slug": "xv-ejemplo" },
+    "publicationVersion": 1,
+    "createdAt": "2026-12-15T00:00:00.000Z",
+    "updatedAt": "2026-12-15T00:10:00.000Z",
+    "publishedAt": "2026-12-15T00:05:00.000Z",
+    "publishedBy": "object-id-opaco-del-publicador",
+    "updatedBy": "object-id-opaco-del-operador"
+  },
+  "etag": "W/\"datetime'2026-12-15T00%3A10%3A00.0000000Z'\""
+}
+```
+
+Los fragmentos anteriores omiten la mayor parte del contenido por brevedad. El `etag` también viaja en la cabecera `ETag`; para mutar hay que copiarlo exactamente en `If-Match`.
+
+Errores:
+
+```json
+{
+  "error": {
+    "code": "write_unacknowledged",
+    "message": "Resultado incierto. Consulte el estado antes de repetir."
+  }
+}
+```
+
+| HTTP | Código de aplicación | Uso |
+| --- | --- | --- |
+| 400 | `invalid_request` | JSON, tipo de contenido, campos, UUID, slug, query, cursor o `If-Match` inválidos; contenido no apto para publicación. |
+| 401 | `unauthorized` | Falta sesión administrada, proveedor Entra o rol `authenticated`. |
+| 403 | `forbidden` | Falta `invitation_admin` o la frontera administrada no está habilitada/verificada. |
+| 404 | `not_found` | UUID o slug inexistente. |
+| 409 | `slug_conflict` | Slug/UUID ya reservado u otro conflicto de creación. |
+| 409 | `archived` | Mutación sobre una invitación archivada. |
+| 412 | `etag_mismatch` | El ETag no corresponde a la versión actual. |
+| 413 | `payload_too_large` | El cuerpo supera el límite de la API. |
+| 428 | `if_match_required` | Falta `If-Match` en guardado, publicación o archivo. |
+| 503 | `storage_unavailable` | Configuración, tabla, servicio de almacenamiento o estado persistido no utilizable. |
+| 503 | `write_unacknowledged` | No se puede saber si una escritura fue aplicada. Reconciliar antes de repetir. |
+
+Las denegaciones que produce SWA antes de invocar la Function pueden ser HTML de plataforma, como ocurre con otras rutas protegidas. El contrato JSON anterior corresponde a respuestas emitidas por la API.
+
+## Listado, paginación y límites de consulta
+
+La entidad `event:<uuid>` guarda una proyección escalar de resumen junto al agregado. Cada escritura actualiza contenido y resumen en el mismo lote. El listado usa `$select` para solicitar únicamente `eventId`, `title`, `hostName`, `eventType`, `templateId`, `slug`, `date`, `state`, fechas, `publicationVersion` y `pendingChanges`; no transfiere los snapshots grandes. Cuando hay filas antiguas sin proyección, el adaptador hace a lo sumo un point read por fila de la página para calcular el resumen; **no backfill en GET**. Las escrituras nuevas ya llevan la proyección.
+
+La consulta se limita a `PartitionKey='invitations-v1'` y al rango de `RowKey` `event:`; aplica el filtro de estado en el servidor de Tables y pide una sola página con `limit` máximo 50. El token devuelto por Tables se encapsula en un cursor opaco propio, base64url, ligado al filtro de estado. Un cursor de otro estado o malformado responde 400. El cliente debe tratarlo como opaco, no construirlo manualmente ni inferir posiciones.
+
+Limitaciones explícitas del modelo v1:
+
+- Azure Table Storage no tiene índices secundarios. Aunque el filtro y la proyección reducen bytes y páginas devueltas, el servicio puede recorrer internamente la partición. La partición única se eligió para hacer atómica la reserva de slug; no es una estrategia de catálogo masivo.
+- El orden es el orden de `RowKey`, es decir UUID aleatorio, no fecha de creación ni fecha del evento. No hay `total`, búsqueda textual ni ordenamiento por fecha/título/estado múltiple.
+- Una página puede venir corta o vacía con continuation token según el comportamiento del servicio; hay que seguir el token hasta que desaparezca, nunca hacer lecturas ilimitadas en una sola invocación.
+- El fallback de filas antiguas está acotado por el tamaño de página, pero aumenta lecturas mientras existan. Si apareciera producción real con muchas filas antiguas, planificar una reparación offline revisada, no una escritura automática en cada lectura.
+- No hay índice por cliente, fecha, título ni operador. Esos requisitos exigirían otro diseño y aprobación.
+
+## Persistencia y consistencia
+
+Tabla propuesta `Invitations`, en la misma cuenta. Única `PartitionKey=invitations-v1` para que Azure pueda confirmar las filas de un lote **o ninguna**:
+
+- `event:<uuid>`: metadatos escalares, resumen desnormalizado y dos propiedades independientes `draftJson`/`publishedJson`. Se valida el esquema al guardar y al deserializar. Nunca incluir binarios/base64.
+- `slug:<slug-canónico>`: reserva permanente e inmutable del UUID. Crear usa dos `create`; renombrar a un slug libre usa `Replace` condicional sobre el evento y `create` de la reserva en el mismo lote. Una carrera produce 409/412 sin sobrescribir al ganador ni dejar reservas huérfanas. Ni archivar ni cambiar el slug liberan la reserva para otro evento: evita que enlaces históricos terminen en otra celebración.
+- Lectura privada por UUID: un point read. Consulta de reconciliación por slug: un point read de la reserva y otro del agregado. La futura resolución pública debe volver a comprobar slug publicado y estado; una reserva antigua, de borrador o archivada no es redirección.
+- No se crean tablas automáticamente. Una tabla ausente es error operativo (`503 storage_unavailable`), no catálogo vacío.
+
+**Alternativas descartadas:** particionar por UUID mejora distribución, pero haría no atómicas la reserva global de slug y la publicación; hacer una consulta de unicidad previa sin inserción exclusiva falla bajo concurrencia. Una sola copia de contenido haría que guardar publicara cambios de inmediato. Git/JSON sigue siendo útil para demos estables, pero no para edición sin deploy. El coste de la partición única es throughput compartido y crecimiento de reservas históricas; medir antes de introducir particionado, historial de revisiones o índices.
+
+## Escritura confirmada sin respuesta
+
+Una escritura no se reintenta automáticamente. El adaptador devuelve `write_unacknowledged` cuando no hay respuesta de transporte, hay un error 5xx, otro resultado no definitivo, el lote no tiene exactamente una subrespuesta exitosa por operación o no devuelve el ETag de la primera operación. Los 409/412 definitivos siguen siendo `slug_conflict`/`etag_mismatch`. No hay reintentos automáticos en el SDK ni en la aplicación.
 
 Antes de repetir, reconciliar en este orden:
 
-1. Para una creación, consultar `inspectSlug` con el slug intentado. Si existe reserva, cargar ese UUID. Para una edición, cargar directamente el UUID con `inspect`.
-2. Comparar el contenido y metadatos esperados —no solo la fecha—: para crear, borrador y slug; para guardar, borrador completo; para publicar, estado, copia, versión incrementada y slug; para archivar, estado.
-3. Si el efecto exacto ya está visible, tomar el ETag devuelto por la lectura como nueva base y declarar la operación aplicada; no repetirla.
-4. Si el agregado/reserva sigue ausente o conserva exactamente el estado previo, puede reenviarse una única vez la misma intención. En creación, el slug actúa como clave de deduplicación: si la primera escritura sí se aplicó, la reserva impedirá una segunda.
-5. Si aparece otro contenido, propietario o ETag, hubo una mutación concurrente o una inconsistencia: no sobrescribir; recargar, reconciliar manualmente y escalar si la reserva y el agregado no concuerdan.
+1. Para una creación, consultar `GET /api/invitation-admin/invitations?slug=<slug-intentado>` con un operador autorizado. Para una edición, publicación o archivo, consultar `GET /api/invitation-admin/invitations/{id}`.
+2. Comparar el efecto completo esperado, no solo una fecha: para crear, UUID, borrador y slug; para guardar, borrador completo; para publicar, estado, snapshot, versión incrementada y slug; para archivar, estado terminal.
+3. Si el efecto exacto ya está visible, tomar el `etag` de esa lectura como nueva base y declarar la operación aplicada; no repetirla.
+4. Si el agregado/reserva sigue ausente o conserva exactamente el estado previo, puede reenviarse una única vez la misma intención. En creación, el slug actúa como clave de deduplicación: si la primera escritura sí se aplicó, la reserva impedirá una segunda. Un 409 posterior exige repetir la reconciliación, no sobrescribir.
+5. Si aparece otro contenido, propietario o ETag, hubo mutación concurrente o inconsistencia: no sobrescribir; recargar, reconciliar manualmente y escalar si la reserva y el agregado no concuerdan.
 
-## Tabla y consistencia
+## Seguridad y permisos
 
-Tabla propuesta `Invitations`, en la misma cuenta. Única `PartitionKey=invitations-v1` para que Azure pueda confirmar las dos filas de un lote **o ninguna**:
+`invitation_admin` es exclusivo para operadores de PartyTime. `rsvp_admin` sigue limitado a confirmaciones de eventos asignados. Un usuario solo con `rsvp_admin` recibe 403 en el gestor; un usuario solo con `invitation_admin` no puede consultar el panel RSVP. Las futuras asignaciones por evento del gestor no reemplazan todavía `RSVP_ADMIN_EVENT_ACCESS_JSON`.
 
-- `event:<uuid>`: metadatos escalares y dos propiedades independientes `draftJson` y `publishedJson`. Se valida el esquema al guardar y al deserializar. Máximo **60 KiB UTF-16 por snapshot** frente a los 64 KiB por propiedad de texto de Tables. Incluso con dos copias y metadatos se queda por debajo de 1 MiB por entidad; nunca incluir binarios/base64. Una versión no soportada se rechaza, no se interpreta como v1.
-- `slug:<slug-canónico>`: reserva permanente e inmutable del UUID. Crear usa dos `create`; renombrar a un slug libre usa `Replace` con If-Match sobre el evento y `create` de la reserva en el mismo lote. Una carrera produce 409/412 sin sobrescribir al ganador ni dejar reservas huérfanas. El propietario puede volver a un slug propio. Ni archivar ni cambiar el slug lo liberan para otra persona: evita que enlaces históricos terminen en otro evento.
-- Lectura privada por UUID: un point read. Resolución por slug: dos point reads en el primario, índice y agregado; se vuelve a comprobar el slug **publicado** y estado. Una reserva de borrador, antigua o archivada no es una redirección. Una tabla ausente es error operativo, no catálogo vacío; el adaptador nunca llama a `createTable`.
-- No hace falta índice secundario para esos accesos. Un futuro listado privado puede paginar por rango de `RowKey` con prefijo `event:` y token de continuación, seleccionando solo columnas de resumen. Listados por cliente/fecha no están implementados. No escanear el catálogo en cada visita.
+Controles obligatorios en cada endpoint:
 
-**Alternativas descartadas:** particionar por UUID mejora distribución, pero haría no atómicas la reserva global de slug y la publicación; hacer una consulta de unicidad previa sin inserción exclusiva falla bajo concurrencia. Una sola copia de contenido haría que guardar publicara cambios de inmediato. Git/JSON sigue siendo útil para demos estables, pero no para edición sin deploy. El coste de la partición única es un límite de throughput compartido y crecimiento de reservas históricas; medir antes de introducir particionado, historial de revisiones o nuevos índices.
+1. Protección de ruta `/api/invitation-admin/*` en `staticwebapp.config.json` con `allowedRoles: ["invitation_admin"]`.
+2. Dentro de la Function y nuevamente en el repositorio: frontera `managed-swa`, principal `aad`, rol `authenticated` y rol `invitation_admin`.
+3. Validación antes de inicializar o tocar Storage. El handler solo registra el identificador fijo del evento, la operación y la categoría interna; no registra la excepción del SDK (ni siquiera su nombre), cabeceras, cuerpos ni identidades.
+4. `Cache-Control: no-store`, CSP restrictiva y `nosniff` en respuestas JSON.
 
-## Permisos y frontera
+`x-ms-client-principal` es Base64, no una firma. La garantía de origen la da exclusivamente el ingreso administrado de SWA, que autentica e inyecta el principal; ni `Origin`, ni `Host`, ni una cabecera aportada por el cliente prueban procedencia. La variable `RSVP_INGRESS=managed-swa` se reutiliza como declaración de esa topología aunque su nombre sea histórico del RSVP. Habilitarla solo tras verificar que las Functions son administradas, sin entrada pública directa, y que SWA controla las cabeceras. En local se usa únicamente loopback con datos ficticios.
 
-`invitation_admin` es para operadores de PartyTime. En el futuro, proteger `/api/invitation-admin/*` en SWA con **ese** rol e invocar el repositorio con el request real. No registrar triggers bajo `admin/`. El repositorio comprueba ingreso administrado, `aad`, `authenticated` y `invitation_admin` antes de leer borradores o modificar storage. El principal Base64 no es una firma: solo es confiable dentro de la topología administrada donde SWA controla la cabecera y no existe acceso directo al backend. La bandera declarativa de servidor no prueba la procedencia de una petición. Nunca derivarla de `Host`, `Origin` ni de un header del cliente.
+### Verificación de ingreso en Azure (pendiente en producción)
 
-`rsvp_admin` solo conserva la administración RSVP de eventos asignados; `invitation_admin` no concede acceso a confirmaciones. La previsualización futura debe exigir los mismos permisos que editar, sin tokens públicos de borrador, con respuestas `no-store` y sin incluir datos privados en HTML inicial, telemetría ni caches. Asignar roles solo mediante un procedimiento administrativo aprobado; este PR no invita usuarios.
+Antes de asignar el rol, un operador con acceso de lectura debe verificar **el entorno de producción**, no una vista previa. Conservar fecha, entorno, SHA desplegado y resultado de cada paso; no adjuntar identidades, cabeceras ni secretos.
+
+1. En el recurso **Static Web App → APIs**, seleccionar producción y comprobar que la API es **administrada por SWA**, no una Function App vinculada ni otro backend externo. Contrastar con el despliegue del mismo SHA que empaquetó `api/`. El workflow por sí solo no describe el recurso activo.
+2. Revisar en el inventario de Azure y la configuración de enrutamiento del entorno si otra Function App, gateway, proxy o dominio publica **ese mismo backend** sin pasar por SWA. Una API administrada se sirve por `/api` en el dominio SWA; no requiere una Function App del cliente con hostname público independiente. Si aparece un origen independiente, revisar en **Networking** de ese recurso su acceso público y restricciones efectivas. Si la topología es vinculada, hay una entrada alternativa o no hay permisos para descartar una, **no aprobar la frontera ni habilitar el gestor**. No cambiar recursos como parte de esta comprobación.
+3. Corroborar por el dominio SWA con el mismo GET de listado (`?limit=1`): sin sesión y con una sesión solo `rsvp_admin` debe denegarse sin registros; tras la asignación aprobada, con operador `invitation_admin` debe llegar a la Function. Esto verifica los roles en esa entrada, **no** la ausencia de otra entrada. Ni un 404 de un hostname supuesto, ni `RSVP_INGRESS=managed-swa`, ni una prueba con Core Tools son evidencia de aislamiento en producción.
+
+### Asignación del rol
+
+Fuera del repositorio y mediante el procedimiento ya aprobado:
+
+1. En Static Web Apps, abrir **Role management**.
+2. Crear o editar una invitación/asignación para la cuenta Microsoft Entra del operador con el rol personalizado `invitation_admin` (solo letras, números y `_`).
+3. No asignar `rsvp_admin` salvo que esa persona también deba administrar confirmaciones.
+4. Verificar en `/.auth/me` que aparezcan `authenticated` e `invitation_admin`. No copiar ese cuerpo ni el `userId` al PR ni a los logs.
+
+Este PR no invita usuarios ni cambia asignaciones.
 
 ## Compatibilidad y futura resolución
 
-1. Mantener prioridad de rutas del sitio, recursos estáticos, catálogo, `/invitaciones/demo/rose-gold`, `/invitaciones/prueba-rsvp`, `/admin/rsvp`, `/.auth/*` y `/api/*`. Nunca usar una reescritura global a Functions.
-2. Conservar los slugs/UUID de archivos existentes, incluidos demos y borradores, y del catálogo RSVP. El manifiesto generado desde ambas colecciones evita una lista manual duplicada y falla el build si un JSON no tiene slug o repite slug/UUID. Los tests vuelven a descubrir los JSON y verifican la reserva efectiva. Dinámicos: segmento canónico minúsculo de hasta 80 caracteres, letras ASCII, números y guiones simples. Se excluyen también `/admin*` (regla SWA), `login`, `logout`, `images`, `assets` y el espacio multimedia. Al agregar una ruta o evento estático tras activar el gestor, contrastar también las reservas persistidas antes de desplegarlo; en conflicto, bloquear esa incorporación.
-3. Solo para un slug libre del espacio estático, el resolver futuro consultará el snapshot publicado; ausente, archivado o borrador dará el mismo 404 sin revelar existencia. No hacer fallback de un slug estático privado a un evento dinámico. No hay migración de datos en este PR; un futuro traspaso del piloto exige una operación explícita que preserve UUID y ruta, nunca copiar bajo otro UUID.
-4. El POST público y `/api/rsvp-admin/` siguen usando `api/src/eventCatalog.ts`. En otro PR proyectar al contrato `AuthorizedEvent` **desde el snapshot del servidor** (UUID, título, slug, estado y límites RSVP), no desde el navegador ni desde el borrador. Separar aceptación de nuevas respuestas de acceso administrativo para retención de eventos archivados. Las particiones RSVP seguirán usando el mismo UUID.
-5. Permisos por evento futuros: asignación privada `(userId SWA, eventId)` con ETag, alta/revocación auditables y comprobación en lectura, CSV, baja y purga. Un índice por usuario permite enumerar su ámbito sin escanear invitados. Diseñar y comparar en lectura con la matriz actual antes de un cambio explícito de fuente de verdad; no sumar ambas listas automáticamente porque anularía revocaciones. Hoy sigue mandando `RSVP_ADMIN_EVENT_ACCESS_JSON`.
+1. Se mantienen `/invitaciones/demo/rose-gold`, `/invitaciones/prueba-rsvp`, `/admin/rsvp`, `/.auth/*`, `/api/*` y los JSON existentes.
+2. El manifiesto generado reserva slugs/UUID estáticos. Los slugs dinámicos son minúsculos, hasta 80 caracteres, ASCII alfanumérico con guiones simples, y excluyen rutas reservadas. Al agregar rutas o eventos estáticos después de activar el gestor, contrastar también las reservas persistidas antes de desplegarlos.
+3. No hay resolver dinámico público en esta fase. Activarlo será otro PR: solo slugs libres del espacio estático, snapshot publicado vigente, y el mismo 404 para borrador/inexistente/archivado. No hacer fallback de un slug estático privado a un evento dinámico.
+4. El POST público y `/api/rsvp-admin/` siguen usando `api/src/eventCatalog.ts`. La integración futura proyectará `AuthorizedEvent` desde el snapshot del servidor, no desde el navegador ni desde el borrador. Las confirmaciones existentes permanecen en las tablas RSVP bajo el mismo UUID.
+5. La previsualización privada no altera la URL pública ni crea enlaces temporales.
 
 ## Multimedia futura
 
-Reutilizar `gallery.images[].src`, `music.src` y `seo.openGraphImage`. En dinámicos v1 se aceptan assets empaquetados bajo `/assets/invitations/` o referencias lógicas `/media/<eventId>/<assetId UUID>` del mismo evento; no nombres de blob introducidos por el cliente, `srcSet` libre, URLs con SAS ni claves. El UUID de evento se obtiene al crear el borrador y luego se pueden asociar sus medios. `/media/` **no** tiene handler en esta fase.
+Se mantienen únicamente los contratos de referencia. En dinámicos v1 se aceptan assets empaquetados bajo `/assets/invitations/` o referencias lógicas `/media/<eventId>/<assetId UUID>` del mismo evento; no nombres de blob introducidos por el cliente, `srcSet` libre, URLs con SAS ni claves. `/media/` **no** tiene handler en esta fase.
 
-Propuesta: contenedor Blob privado en la cuenta existente, blobs inmutables por evento/activo. El futuro servicio comprobará propiedad, existencia, tamaño, tipo real y permisos al publicar; no bastará conocer un UUID. Para lectura pública resolver solo referencias incluidas en la revisión publicada activa. Servir desde backend o emitir SAS de **lectura de un único blob**, vida corta, sin listado ni escritura; aceptar/documentar la ventana residual de caché/SAS tras archivar antes de elegir. Previsualización requiere operador y entrega privada `no-store`. No compartir una credencial de lectura del contenedor, no registrar query strings y no persistir SAS en snapshots. No se implementan carga, firma ni entrega aquí.
+Propuesta futura: contenedor Blob privado en la cuenta existente, blobs inmutables por evento/activo. El servicio comprobará propiedad, existencia, tamaño, tipo real y permisos al publicar. Para lectura pública se resolverán solo referencias incluidas en la revisión publicada activa. No se implementan carga, firma ni entrega aquí.
 
-## Operación, costes y próximos PR
+## Configuración de Azure
 
-**Hoy:** cero operaciones nuevas de Azure desde el sitio; sin recursos, variables, dependencias de pago ni cambio de plan. En una activación revisada se necesitaría la tabla ya creada manualmente; credencial solo servidor para operaciones de entidades/lotes en `Invitations` (reutilizar `AZURE_TABLES_CONNECTION_STRING` solo si su ámbito aprobado lo permite), nombre opcional propuesto `INVITATIONS_TABLE_NAME`, frontera `RSVP_INGRESS=managed-swa` verificada. Más adelante, contenedor privado y credencial/nombre de contenedor solo servidor; nunca `VITE_*`. No es una instrucción de configurar producción ahora.
+No se crearon recursos ni se modificaron variables de producción en este PR. Para activar la API después de un despliegue aprobado se requiere una operación de configuración revisada:
 
-Coste incremental futuro: capacidad y transacciones de Tables; p. ej., 100 eventos con dos snapshots al máximo son unos 12 MiB de contenido más índices y metadatos. Mil aperturas sin caché serían unas 2.000 lecturas de tabla; las ediciones suman lecturas y lotes pequeños. Para este volumen se espera un coste de tabla bajo, no una tarifa fija: comprobar región y precios antes de activar. En Blob, 100 eventos con 10 MB cada uno son ~1 GB almacenado; las descargas repetidas y la salida de red pueden dominar el coste. Revisar límites de transferencia, Functions y roles del plan Free; no se presupone SLA ni cambio de plan.
+| Variable/recurso | Uso |
+| --- | --- |
+| `AZURE_TABLES_CONNECTION_STRING` | Reutilizar la credencial de servidor existente solo si su ámbito aprobado permite entidades y lotes transaccionales en `Invitations`. Nunca exponerla en `VITE_*` ni en el repo. |
+| Tabla `Invitations` | Crearla manualmente por el procedimiento autorizado antes del uso. La API no la crea. |
+| `INVITATIONS_TABLE_NAME` | Opcional; predeterminado `Invitations`. Debe ser un nombre válido de tabla. |
+| `RSVP_INGRESS` | Debe ser `managed-swa` únicamente si la frontera administrada ya está verificada. |
+| Rol `invitation_admin` | Asignación SWA/Entra para operadores. |
 
-1. **Operaciones privadas:** probar aprovisionamiento autorizado fuera de producción, asignar `invitation_admin`, exponer únicamente operaciones privadas `invitation-admin/` y preview, con validación de entrada, ETags, mensajes 409/412 y logs sin contenido ni identidad. Usar paginación y definir política de auditoría/retención.
-2. **Editor y publicación:** construir panel sobre esos contratos. Completar propiedad/validación/entrega de medios y límites antes de habilitarlos. Acordar semántica de revisiones históricas si el negocio necesita deshacer.
-3. **Lectura pública y RSVP:** activar por separado el resolver de snapshots, comprobar colisiones y URLs existentes antes del rollout; luego integrar el catálogo autorizado y, en otro cambio revisado, las asignaciones. Rollback por PR volviendo al resolver estático; no borrar tablas de RSVP ni reciclar slugs.
+Si la tabla falta, el comportamiento esperado es `503 storage_unavailable` en invitation-admin y continuidad del RSVP. Si la credencial no tiene permiso sobre esa tabla, no ampliarla automáticamente: documentar y aprobar el cambio de credencial o alcance.
 
-### Verificación
+`api/local.settings.example.json` incluye `INVITATIONS_TABLE_NAME` solo como plantilla local. `api/local.settings.json` sigue ignorado por git.
 
-`npm test`, `npm run test:api`, `npm run build`, `npm run build:api`. Los tests cubren los archivos existentes, permisos, publicación, reservas y carreras de ETags, tamaño UTF-16, adaptador SDK, DST y escritura sin confirmación. La generación del manifiesto queda ejercitada por los scripts de API; en una compilación de SWA debe ejecutarse desde el checkout completo, porque los JSON estáticos siguen siendo su única fuente. La prueba opcional `TEST_INVITATIONS_AZURITE=1` ejercita lotes reales en un emulador **solo loopback** en puerto 18772, cuenta ficticia `localinvites` con clave base64 de 32 bytes de valor 1 y tabla `Invitations` previamente preparada en el emulador. No usa secretos ni endpoints de producción.
+## Pruebas manuales posteriores al despliegue
 
-**RSVP en producción:** se reportaron satisfactorios el uso funcional del panel, la exportación CSV y el bloqueo anónimo después del PR #6. Ello no demuestra los siguientes controles: denegación con sesión Entra sin rol; administrador sin asignación (lista vacía); aislamiento entre dos administradores/eventos en listado/CSV y alcance de eliminación y purga; ausencia de ingreso directo y tratamiento del principal por SWA. Mantenerlos **pendientes** hasta contar con evidencia adecuada; usar solo comprobaciones de lectura en producción y reservar las destructivas para datos ficticios en un entorno aprobado. No imprimir cookies, correos, UUID de usuario, nombres, respuestas, archivos CSV ni credenciales. Ver también `docs/rsvp.md`.
+Usar solo lectura siempre que sea posible. No adjuntar cookies, `/.auth/me`, userId, connection strings, cuerpos completos ni datos personales. Las respuestas negativas de SWA pueden ser HTML de plataforma; distinguirlas del JSON de la Function.
+
+1. **Despliegue y registro.** Confirmar que el SHA de producción corresponde al commit aprobado y que el build compiló `api/dist/index.js`. En la evidencia de despliegue/inventario disponible, contrastar las siete rutas `invitation-admin/` y las seis rutas existentes RSVP/públicas. Un frontend accesible no demuestra que las Functions estén activas.
+2. **Precondición de tabla.** Verificar por el procedimiento autorizado si `Invitations` existe y si la credencial tiene alcance. Si no existe, `GET /api/invitation-admin/invitations` con operador debe ser 503 JSON `storage_unavailable`; eso no es una regresión del RSVP.
+3. **Negativos de seguridad.** Sin sesión, la ruta debe ser rechazada por SWA/API. Con una cuenta Entra que solo tenga `rsvp_admin`, cualquier endpoint del gestor debe denegarse sin datos. Con una cuenta sin rol, igual. Verificar que no se emite contenido de invitaciones.
+4. **Operador autorizado.** Con `invitation_admin`, `GET /api/invitation-admin/invitations?limit=1` debe ser JSON, `Cache-Control: no-store` y una página acotada. Comprobar además un UUID inexistente (404) y una mutación sin `If-Match` (428) sin escribir.
+5. **Escritura de humo opcional.** Como no hay DELETE ni restauración en v1, no crear datos reales para probar. Solo si se aprueba explícitamente, usar un slug ficticio claramente descartable, ejecutar crear → detalle → preview → publicar → editar con ETag nuevo → verificar que el snapshot no cambió → archivar. Ese slug quedará reservado permanentemente aunque el registro quede archivado. Registrar fecha, resultado y UUID de prueba solo si está permitido. En caso contrario, dejar el ciclo de escritura validado por Azurite/Core Tools y no escribir en producción.
+6. **Compatibilidad.** Comprobar que `/invitaciones/prueba-rsvp` y la demo siguen renderizando, que `/admin/rsvp` sigue exigiendo `rsvp_admin`, y que una slug dinámica de prueba **no** se resuelve públicamente como invitación. No enviar RSVP reales salvo bajo el procedimiento ya documentado en `docs/rsvp.md`.
+7. **Errores.** Verificar que un cuerpo inválido no filtra trazas ni internals y que una escritura incierta, si ocurre, se reconcilia según la sección anterior. No provocar fallos de Azure en producción.
+
+## Rollback
+
+La API es aditiva y no migra datos existentes. El rollback preferido es un PR revisado que revierta este cambio y se despliegue desde `main`:
+
+- Las invitaciones estáticas, URLs y RSVP no dependen de la tabla `Invitations` ni de estas rutas.
+- Las filas y reservas de slug ya escritas quedan inertes porque no existe resolver público dinámico. No borrarlas como parte del rollback. Cualquier limpieza física requiere una operación de datos separada, inventariada y aprobada.
+- No borrar tablas de RSVP ni reciclar slugs. Revocar asignaciones `invitation_admin` es innecesario para el rollback de código, aunque puede evaluarse como medida operativa separada si se necesita negar acceso antes del redeploy; ese cambio de Azure requiere aprobación explícita.
+- Si se revierte después de haber creado datos, documentar qué slugs ficticios quedaron reservados para evitar reutilización indebida.
+
+## Costos estimados
+
+No hay servicios nuevos ni costos fijos adicionales. El coste incremental es capacidad y transacciones de Table Storage más ejecuciones HTTP de Functions por uso administrativo. Una aproximación orientativa:
+
+- Detalle/reconciliación: 1–2 point reads.
+- Creación: un lote transaccional de dos operaciones.
+- Guardar/publicar/archivar: un point read más un lote condicional.
+- Listado: una página acotada con columnas pequeñas; filas antiguas pueden sumar hasta `limit` point reads. No hay tráfico público dinámico en esta fase.
+
+Cien invitaciones con dos snapshots cercanos al máximo ocuparían unos 12 MiB de contenido más metadatos e índices internos; el uso real esperado es menor. Azure Functions y Storage se tarifican por consumo/región/contrato. Static Web Apps Free no tiene SLA; revisar precios y límites antes de activar volumen. La funcionalidad Blob multimedia no está implementada y no genera costo en esta fase.
+
+## Limitaciones y riesgos conocidos
+
+- No hay panel visual, carga multimedia, URL pública dinámica, restauración de archivadas ni eliminación definitiva.
+- Archivar es terminal en v1. Las reservas de slug son permanentes para evitar secuestro de enlaces históricos.
+- No hay historial completo de auditoría; `updatedBy` es la última mutación del agregado y `publishedAt`/`publishedBy` solo describen la versión publicada vigente.
+- No hay permisos por evento dentro del gestor: `invitation_admin` es global para operadores PartyTime.
+- El listado es simple, sin ordenamiento semántico ni totales; el catálogo debe permanecer en escala administrativa mientras exista una única partición.
+- Las respuestas 401/403 producidas por SWA antes de llegar a Functions pueden ser HTML y quedan fuera del contrato JSON.
+- Azurite permite ejercitar transacciones y paginación locales, pero no prueba el comportamiento exacto, límites ni disponibilidad del servicio real de Azure.
+- Las Functions administradas heredan las limitaciones ya documentadas para RSVP, incluida la ausencia de managed identity/Key Vault en esta topología.
+
+## Verificación local
+
+Comandos de referencia:
+
+```bash
+npm test
+npm run test:api
+npm run build
+npm run build:api
+# con Azurite loopback preparado en 127.0.0.1:18772:
+cd api
+TEST_INVITATIONS_AZURITE=1 npm test
+```
+
+Las pruebas cubren registro de las 13 Functions, protección SWA/backend, separación de roles, creación, listado/filtros/paginación, edición y concurrencia ETag, slugs duplicados, publicación independiente del borrador, archivo terminal, preview privada, límites de cuerpo, reconciliación de escrituras inciertas, serialización, ausencia de tabla y compatibilidad RSVP. La integración manual con Core Tools se realiza únicamente en loopback con Azurite y datos ficticios. No usa secretos ni endpoints de producción.
+
+**RSVP en producción:** se reportaron satisfactorios el uso funcional del panel, la exportación CSV y el bloqueo anónimo después del PR #6. Ello no demuestra los siguientes controles: denegación con sesión Entra sin rol; administrador sin asignación (lista vacía); aislamiento entre dos administradores/eventos en listado/CSV y alcance de eliminación y purga; ausencia de ingreso directo y tratamiento del principal por SWA. Mantenerlos **pendientes** hasta contar con evidencia adecuada; usar solo comprobaciones de lectura en producción y reservar las destructivas para datos ficticios en un entorno aprobado. Ver también `docs/rsvp.md`.
+
+## Próximos PR
+
+1. **Panel visual:** construir sobre estos contratos, con manejo de ETags, errores 409/412/503 y reconciliación visible. Definir política de auditoría/retención operativa.
+2. **Medios y publicación completa:** propiedad, validación, carga y entrega de medios antes de habilitar referencias dinámicas.
+3. **Lectura pública e integración RSVP:** resolver snapshots sin colisiones, activar gradualmente y solo después integrar catálogo/autorizaciones en cambios revisados.
