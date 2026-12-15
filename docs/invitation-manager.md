@@ -293,6 +293,18 @@ Si la tabla falta, el comportamiento esperado es `503 storage_unavailable` en in
 
 `api/local.settings.example.json` incluye `INVITATIONS_TABLE_NAME` solo como plantilla local. `api/local.settings.json` sigue ignorado por git.
 
+## Diagnóstico de rechazos de solicitud
+
+Cada respuesta 4xx atribuible al cliente emite un único evento `warning` `invitation_admin_request_rejected` por `context.warn`. Los errores 5xx conservan `invitation_admin_api_error` por `context.error`. El evento solo contiene campos enumerados; nunca URL, claves ni valores de query, cabeceras, cuerpos, identidades, errores originales ni datos de invitaciones.
+
+- `operation`, `key` (clave interna de la tabla de fallos) y `reason` (motivo enumerado).
+- `lookup` solo en la operación `list`: indica si se seleccionó la rama `?slug=`.
+- `keyInUrl` solo en `query_unknown`: `true` si la clave rechazada también figura en la URL visible de la Function; `false` si apareció únicamente en el mapa de query que entrega el runtime administrado. Permite separar un parámetro enviado por el cliente de uno incorporado por el proxy de SWA.
+
+Motivos de `reason`: `query_unknown`, `query_duplicate`, `limit_invalid`, `state_invalid`, `id_invalid`, `content_length_malformed`, `content_length_exceeded`, `content_type_invalid`, `body_unexpected`, `body_too_large`, `body_read_failed`, `body_json_invalid`, `body_schema_invalid`, `if_match_missing`, `etag_invalid`, `repository_invalid` (validación posterior a la frontera HTTP: slug, cursor o contenido almacenado) y `domain_<motivo>` para rechazos de dominio (`domain_not-found`, `domain_stale`, `domain_conflict`, etc.).
+
+Para interpretar un `400 invalid_request` en producción: repetir el GET autorizado, cotejar hora UTC y leer `reason`. `query_unknown` con `keyInUrl:false` indica un parámetro agregado por la capa administrada; `content_length_malformed` indica una cabecera de longitud no numérica recibida por la Function; `repository_invalid` indica que la frontera HTTP pasó y falló una validación interna del repositorio o del cursor.
+
 ## Pruebas manuales posteriores al despliegue
 
 Usar solo lectura siempre que sea posible. No adjuntar cookies, `/.auth/me`, userId, connection strings, cuerpos completos ni datos personales. Las respuestas negativas de SWA pueden ser HTML de plataforma; distinguirlas del JSON de la Function.
@@ -300,7 +312,7 @@ Usar solo lectura siempre que sea posible. No adjuntar cookies, `/.auth/me`, use
 1. **Despliegue y registro.** Confirmar que el SHA de producción corresponde al commit aprobado y que el build compiló `api/dist/index.js`. En la evidencia de despliegue/inventario disponible, contrastar las siete rutas `invitation-admin/` y las seis rutas existentes RSVP/públicas. Un frontend accesible no demuestra que las Functions estén activas.
 2. **Precondición de tabla.** Verificar por el procedimiento autorizado si `Invitations` existe y si la credencial tiene alcance. Si no existe, `GET /api/invitation-admin/invitations` con operador debe ser 503 JSON `storage_unavailable`; eso no es una regresión del RSVP.
 3. **Negativos de seguridad.** Sin sesión, la ruta debe ser rechazada por SWA/API. Con una cuenta Entra que solo tenga `rsvp_admin`, cualquier endpoint del gestor debe denegarse sin datos. Con una cuenta sin rol, igual. Verificar que no se emite contenido de invitaciones.
-4. **Operador autorizado.** Con `invitation_admin`, `GET /api/invitation-admin/invitations?limit=1` debe ser JSON, `Cache-Control: no-store` y una página acotada. Comprobar además un UUID inexistente (404) y una mutación sin `If-Match` (428) sin escribir.
+4. **Operador autorizado.** Con `invitation_admin`, `GET /api/invitation-admin/invitations?limit=1` debe ser JSON, `Cache-Control: no-store` y una página acotada. Comprobar además un UUID inexistente (404) y una mutación sin `If-Match` (428) sin escribir. Ante un `400`, el `404` autorizado también sirve para confirmar que el evento `invitation_admin_request_rejected` llega a la telemetria: anotar hora UTC y cotejar el `reason` segun la seccion de diagnostico.
 5. **Escritura de humo opcional.** Como no hay DELETE ni restauración en v1, no crear datos reales para probar. Solo si se aprueba explícitamente, usar un slug ficticio claramente descartable, ejecutar crear → detalle → preview → publicar → editar con ETag nuevo → verificar que el snapshot no cambió → archivar. Ese slug quedará reservado permanentemente aunque el registro quede archivado. Registrar fecha, resultado y UUID de prueba solo si está permitido. En caso contrario, dejar el ciclo de escritura validado por Azurite/Core Tools y no escribir en producción.
 6. **Compatibilidad.** Comprobar que `/invitaciones/prueba-rsvp` y la demo siguen renderizando, que `/admin/rsvp` sigue exigiendo `rsvp_admin`, y que una slug dinámica de prueba **no** se resuelve públicamente como invitación. No enviar RSVP reales salvo bajo el procedimiento ya documentado en `docs/rsvp.md`.
 7. **Errores.** Verificar que un cuerpo inválido no filtra trazas ni internals y que una escritura incierta, si ocurre, se reconcilia según la sección anterior. No provocar fallos de Azure en producción.
@@ -350,7 +362,7 @@ cd api
 TEST_INVITATIONS_AZURITE=1 npm test
 ```
 
-Las pruebas cubren registro de las 13 Functions, protección SWA/backend, separación de roles, creación, listado/filtros/paginación, edición y concurrencia ETag, slugs duplicados, publicación independiente del borrador, archivo terminal, preview privada, límites de cuerpo, reconciliación de escrituras inciertas, serialización, ausencia de tabla y compatibilidad RSVP. La integración manual con Core Tools se realiza únicamente en loopback con Azurite y datos ficticios. No usa secretos ni endpoints de producción.
+Las pruebas cubren registro de las 13 Functions, protección SWA/backend, separación de roles, creación, listado/filtros/paginación, edición y concurrencia ETag, slugs duplicados, publicación independiente del borrador, archivo terminal, preview privada, límites de cuerpo, reconciliación de escrituras inciertas, serialización, ausencia de tabla, diagnóstico de rechazos sin datos de solicitud y compatibilidad RSVP. La integración manual con Core Tools se realiza únicamente en loopback con Azurite y datos ficticios. No usa secretos ni endpoints de producción.
 
 **RSVP en producción:** se reportaron satisfactorios el uso funcional del panel, la exportación CSV y el bloqueo anónimo después del PR #6. Ello no demuestra los siguientes controles: denegación con sesión Entra sin rol; administrador sin asignación (lista vacía); aislamiento entre dos administradores/eventos en listado/CSV y alcance de eliminación y purga; ausencia de ingreso directo y tratamiento del principal por SWA. Mantenerlos **pendientes** hasta contar con evidencia adecuada; usar solo comprobaciones de lectura en producción y reservar las destructivas para datos ficticios en un entorno aprobado. Ver también `docs/rsvp.md`.
 
