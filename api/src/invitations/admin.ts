@@ -32,8 +32,18 @@ const failures = {
   inconsistent: [503, 'storage_unavailable', 'El almacenamiento no está disponible.'],
   unavailable: [503, 'storage_unavailable', 'El almacenamiento no está disponible.'],
 } as const;
+// Enumerated diagnostics for client rejections: logged, never returned to the caller.
+export const rejectReasons = [
+  'query_unknown', 'query_duplicate', 'limit_invalid', 'state_invalid', 'id_invalid',
+  'content_length_malformed', 'content_length_exceeded', 'content_type_invalid',
+  'body_unexpected', 'body_too_large', 'body_read_failed', 'body_json_invalid', 'body_schema_invalid',
+  'if_match_missing', 'etag_invalid', 'repository_invalid',
+] as const;
+export type RejectReason = typeof rejectReasons[number];
+type RejectDetail = { reason: RejectReason | `domain_${InvitationError['reason']}`; keyInUrl?: boolean };
+
 class RequestFailure extends Error {
-  constructor(readonly key: 'invalid' | 'size' | 'required') { super(key); }
+  constructor(readonly key: 'invalid' | 'size' | 'required', readonly detail: RejectDetail) { super(key); }
 }
 
 const maxBytes = 96 * 1024;
@@ -42,8 +52,10 @@ const editableKeys = new Set<keyof EditableInvitation>(['schemaVersion', 'timeZo
 
 async function requestContent(request: HttpRequest, expected: boolean) {
   const length = request.headers.get('content-length');
-  if (length !== null && !/^\d+$/.test(length)) throw new RequestFailure('invalid');
-  if (Number(length) > maxBytes) throw new RequestFailure('size');
+  if (length !== null && !/^\d+$/.test(length)) {
+    throw new RequestFailure('invalid', { reason: 'content_length_malformed' });
+  }
+  if (Number(length) > maxBytes) throw new RequestFailure('size', { reason: 'content_length_exceeded' });
   const chunks: Buffer[] = [];
   let bytes = 0;
   const reader = request.body?.getReader();
@@ -53,23 +65,34 @@ async function requestContent(request: HttpRequest, expected: boolean) {
         const { done, value } = await reader.read();
         if (done) break;
         bytes += value.byteLength;
-        if (bytes > maxBytes || (!expected && bytes)) {
+        if (bytes > maxBytes) {
           await reader.cancel();
-          throw new RequestFailure(bytes > maxBytes ? 'size' : 'invalid');
+          throw new RequestFailure('size', { reason: 'body_too_large' });
+        }
+        if (!expected && bytes) {
+          await reader.cancel();
+          throw new RequestFailure('invalid', { reason: 'body_unexpected' });
         }
         chunks.push(Buffer.from(value));
       }
-    } catch (e) { throw e instanceof RequestFailure ? e : new RequestFailure('invalid'); }
-    finally { reader.releaseLock(); }
+    } catch (e) {
+      throw e instanceof RequestFailure ? e : new RequestFailure('invalid', { reason: 'body_read_failed' });
+    } finally { reader.releaseLock(); }
   }
   if (!expected) return;
   try {
-    if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') throw new Error();
+    if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+      throw new RequestFailure('invalid', { reason: 'content_type_invalid' });
+    }
     const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
     if (!data || typeof data !== 'object' || Array.isArray(data) ||
-        Object.keys(data).some(key => !editableKeys.has(key as keyof EditableInvitation))) throw new Error();
+        Object.keys(data).some(key => !editableKeys.has(key as keyof EditableInvitation))) {
+      throw new RequestFailure('invalid', { reason: 'body_schema_invalid' });
+    }
     return data as EditableInvitation;
-  } catch { throw new RequestFailure('invalid'); }
+  } catch (e) {
+    throw e instanceof RequestFailure ? e : new RequestFailure('invalid', { reason: 'body_json_invalid' });
+  }
 }
 
 export async function invitationAdmin(operation: Operation, request: HttpRequest,
@@ -82,35 +105,55 @@ export async function invitationAdmin(operation: Operation, request: HttpRequest
     const lookup = operation === 'list' && query.has('slug');
     const allowed = operation !== 'list' ? [] : lookup ? ['slug'] : ['limit', 'state', 'continuationToken'];
     for (const key of query.keys()) {
-      if (!allowed.includes(key) || query.getAll(key).length !== 1) throw new RequestFailure('invalid');
+      if (!allowed.includes(key)) {
+        let keyInUrl = false;
+        try { keyInUrl = new URL(request.url).searchParams.has(key); } catch { /* URL not parseable */ }
+        throw new RequestFailure('invalid', { reason: 'query_unknown', keyInUrl });
+      }
+      if (query.getAll(key).length !== 1) {
+        throw new RequestFailure('invalid', { reason: 'query_duplicate' });
+      }
     }
     const content = await requestContent(request, operation === 'create' || operation === 'save');
+    // An InvitationError('invalid') raised inside the repository is post-frontier validation
+    // (slug, cursor, stored content); everything the handler checks itself uses RequestFailure.
+    const callRepo = async <T>(run: (repo: InvitationRepository) => Promise<T>) => {
+      try {
+        return await run(getRepository());
+      } catch (e) {
+        if (e instanceof InvitationError && e.reason === 'invalid') {
+          throw new RequestFailure('invalid', { reason: 'repository_invalid' });
+        }
+        throw e;
+      }
+    };
     if (operation === 'list' && !lookup) {
       const rawLimit = query.get('limit') ?? '20';
       const state = query.get('state');
-      if (!/^[1-9]\d?$/.test(rawLimit) || Number(rawLimit) > 50 || (state !== null && !isState(state))) {
-        throw new RequestFailure('invalid');
+      if (!/^[1-9]\d?$/.test(rawLimit) || Number(rawLimit) > 50) {
+        throw new RequestFailure('invalid', { reason: 'limit_invalid' });
       }
-      return jsonResponse(200, await getRepository().list(request, { limit: Number(rawLimit),
-        ...(state !== null && { state }), ...(query.has('continuationToken') && { continuationToken: query.get('continuationToken')! }) }));
+      if (state !== null && !isState(state)) throw new RequestFailure('invalid', { reason: 'state_invalid' });
+      return jsonResponse(200, await callRepo(repo => repo.list(request, { limit: Number(rawLimit),
+        ...(state !== null && { state }), ...(query.has('continuationToken') && { continuationToken: query.get('continuationToken')! }) })));
     }
     const id = request.params.id ?? '';
     if (!lookup && operation !== 'create') assertDynamicId(id);
     let entry;
     switch (operation) {
-      case 'list': entry = (await getRepository().inspectSlug(request, query.get('slug')!))?.entry; break;
+      case 'list': entry = (await callRepo(repo => repo.inspectSlug(request, query.get('slug')!)))?.entry; break;
       case 'detail':
-      case 'preview': entry = await getRepository().inspect(request, id); break;
-      case 'create': entry = await getRepository().create(request, content!); break;
+      case 'preview': entry = await callRepo(repo => repo.inspect(request, id)); break;
+      case 'create': entry = await callRepo(repo => repo.create(request, content!)); break;
       default: {
         const etag = request.headers.get('if-match');
-        if (etag === null) throw new RequestFailure('required');
+        if (etag === null) throw new RequestFailure('required', { reason: 'if_match_missing' });
         const opaqueTag = etag.startsWith('W/') ? etag.slice(2) : etag;
         if (!/^"[!#-~]+"$/.test(opaqueTag) || opaqueTag === '"*"' || opaqueTag.includes(',')) {
-          throw new RequestFailure('invalid');
+          throw new RequestFailure('invalid', { reason: 'etag_invalid' });
         }
-        entry = await getRepository().edit(request, id, etag, operation === 'save'
-          ? { kind: 'save', content: content! } : { kind: operation });
+        entry = await callRepo(repo => repo.edit(request, id, etag, operation === 'save'
+          ? { kind: 'save', content: content! } : { kind: operation }));
       }
     }
     if (!entry) throw new InvitationError('not-found');
@@ -123,6 +166,12 @@ export async function invitationAdmin(operation: Operation, request: HttpRequest
     const [status, code, message] = failures[key];
     if (status >= 500) {
       context?.error(JSON.stringify({ event: 'invitation_admin_api_error', operation, key }));
+    } else {
+      const detail: RejectDetail | undefined = e instanceof RequestFailure ? e.detail
+        : e instanceof InvitationError ? { reason: e.reason === 'invalid' ? 'id_invalid' : `domain_${e.reason}` }
+          : undefined;
+      context?.warn(JSON.stringify({ event: 'invitation_admin_request_rejected', operation,
+        ...(operation === 'list' && { lookup: request.query.has('slug') }), key, ...detail }));
     }
     return jsonResponse(status, { error: { code, message } });
   }

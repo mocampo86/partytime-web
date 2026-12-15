@@ -89,6 +89,71 @@ describe('contrato HTTP privado', () => {
     });
   });
 
+  it('entrega limit=1 y el predeterminado al repositorio como en produccion', async () => {
+    const repo = memory();
+    const list = vi.spyOn(repo, 'list');
+    expect((await call(repo, 'list', undefined, '', undefined, '?limit=1')).status).toBe(200);
+    expect(list).toHaveBeenLastCalledWith(expect.anything(), { limit: 1 });
+    expect((await call(repo, 'list')).status).toBe(200);
+    expect(list).toHaveBeenLastCalledWith(expect.anything(), { limit: 20 });
+  });
+
+  it('registra el motivo del rechazo sin exponer datos de la solicitud', async () => {
+    const repo = memory();
+    const logHandler = vi.fn();
+    const context = new InvocationContext({ logHandler });
+    const get = (query = '', headers: Record<string, string> = {}, rpcQuery?: Record<string, string>) =>
+      invitationAdmin('list', new HttpRequest({ method: 'GET', url: `http://localhost/api/test${query}`,
+        headers: { 'x-ms-client-principal': principal, ...headers },
+        ...(rpcQuery && { query: rpcQuery }) }), () => repo, true, context);
+
+    expect((await get('?limit=1')).status).toBe(200);
+    expect((await get('', { 'content-length': '0' })).status).toBe(200);
+    expect((await get('?depurar=1')).status).toBe(400);
+    // The managed runtime can deliver a query map that differs from the visible URL.
+    expect((await get('', {}, { limit: '1', 'x-synthetic-internal': '1' })).status).toBe(400);
+    expect((await get('?limit=1&limit=2')).status).toBe(400);
+    expect((await get('?limit=0')).status).toBe(400);
+    expect((await get('?state=otro')).status).toBe(400);
+    expect((await get('', { 'content-length': 'abc' })).status).toBe(400);
+    vi.spyOn(repo, 'list').mockRejectedValue(new InvitationError('invalid'));
+    expect((await get('?limit=1')).status).toBe(400);
+
+    const events = logHandler.mock.calls.map(([level, message]) => ({ level, ...JSON.parse(message as string) }));
+    expect(events).toHaveLength(7);
+    const allowedFields = new Set(['level', 'event', 'operation', 'lookup', 'key', 'reason', 'keyInUrl']);
+    for (const e of events) {
+      expect(e).toMatchObject({ level: 'warning', event: 'invitation_admin_request_rejected',
+        operation: 'list', lookup: false });
+      for (const field of Object.keys(e)) expect(allowedFields.has(field)).toBe(true);
+    }
+    expect(events.map(e => e.reason)).toEqual(['query_unknown', 'query_unknown', 'query_duplicate',
+      'limit_invalid', 'state_invalid', 'content_length_malformed', 'repository_invalid']);
+    expect(events[0]).toMatchObject({ key: 'invalid', keyInUrl: true });
+    expect(events[1]).toMatchObject({ key: 'invalid', keyInUrl: false });
+  });
+
+  it('distingue un cuerpo entregado en un GET y una lectura fallida del stream', async () => {
+    const repo = memory();
+    const logHandler = vi.fn();
+    const context = new InvocationContext({ logHandler });
+    const getWithBody = (body: ReadableStream<Uint8Array>) => invitationAdmin('list', {
+      method: 'GET', url: 'http://localhost/api/test', query: new URLSearchParams(), params: {},
+      headers: new Headers({ 'x-ms-client-principal': principal }), body,
+    } as unknown as HttpRequest, () => repo, true, context);
+
+    const unexpected = await getWithBody(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('x')); controller.close(); },
+    }));
+    expect(unexpected.status).toBe(400);
+    const failing = await getWithBody(new ReadableStream({
+      start(controller) { controller.error(new Error('stream roto')); },
+    }));
+    expect(failing.status).toBe(400);
+    expect(logHandler.mock.calls.map(([, m]) => JSON.parse(m as string).reason))
+      .toEqual(['body_unexpected', 'body_read_failed']);
+  });
+
   it('pagina sin duplicar y rechaza cursores cruzados o filtros invalidos', async () => {
     const repo = memory();
     for (const slug of ['uno', 'dos', 'tres']) await call(repo, 'create', { ...draft, slug });
