@@ -122,8 +122,7 @@ export async function invitationAdmin(operation: Operation, request: HttpRequest
     const key = e instanceof InvitationError ? e.reason : e instanceof RequestFailure ? e.key : 'unavailable';
     const [status, code, message] = failures[key];
     if (status >= 500) {
-      context?.error(JSON.stringify({ event: 'invitation_admin_api_error', operation, key,
-        errorType: e instanceof Error ? e.name : 'unknown' }));
+      context?.error(JSON.stringify({ event: 'invitation_admin_api_error', operation, key }));
     }
     return jsonResponse(status, { error: { code, message } });
   }

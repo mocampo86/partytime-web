@@ -49,6 +49,15 @@ describe('frontera administrativa', () => {
         }
         if (options.route?.startsWith('invitation-admin/')) {
           expect(rule?.allowedRoles, path).toEqual(['invitation_admin']);
+          vi.stubEnv('RSVP_INGRESS', 'managed-swa');
+          for (const principal of ['not-json', Buffer.from(JSON.stringify({
+            identityProvider: 'github', userId: adminUserId, userRoles: ['authenticated', 'invitation_admin'],
+          })).toString('base64')]) {
+            const req = new HttpRequest({ method, url: `http://localhost${path}`,
+              headers: { 'x-ms-client-principal': principal } });
+            expect(await options.handler(req, new InvocationContext()), path)
+              .toMatchObject({ status: 401, headers: { 'Cache-Control': 'no-store' } });
+          }
           for (const [ingress, roles, status] of [
             ['managed-swa', undefined, 401], ['managed-swa', ['authenticated', 'rsvp_admin'], 403],
             ['managed-swa', ['invitation_admin'], 401], ['', ['authenticated', 'invitation_admin'], 403],

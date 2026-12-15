@@ -1,7 +1,11 @@
+import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { TableClient } from '@azure/data-tables';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authorizeAdmin } from '../src/auth.js';
+import { summarize } from '../src/invitations/list.js';
 import { assertDynamicId, validSlug, validateContent, type EditableInvitation } from '../src/invitations/model.js';
 import { parseInvitation } from '../src/invitations/parse.js';
 import { MemoryInvitationStorage, StoredInvitations } from '../src/invitations/repository.js';
@@ -193,6 +197,60 @@ describe('catálogo privado v1', () => {
 });
 
 describe('adaptador Invitations de Table Storage', () => {
+  it('continúa tras una página vacía sin adelantar lecturas ni releer filas proyectadas', async () => {
+    const repo = repository();
+    const legacy = (await repo.create(operator, draft)).record;
+    const current = (await repo.create(operator, { ...draft, slug: 'otro-resumen' })).record;
+    const cursor = Buffer.from(JSON.stringify({ nextPartitionKey: 'invitations-v1', nextRowKey: 'event:' + legacy.eventId })).toString('base64');
+    const next = vi.fn()
+      .mockResolvedValueOnce({ value: Object.assign([], { continuationToken: cursor }) })
+      .mockResolvedValueOnce({ value: [{ eventId: legacy.eventId, state: 'draft' }, summarize(current)] });
+    const byPage = vi.fn(() => ({ next }));
+    const listEntities = vi.fn((_query: { queryOptions: { filter: string; select: string[] } }) => ({ byPage }));
+    const getEntity = vi.fn().mockResolvedValue({ ...encodeRecord(legacy), etag: '"legacy"' });
+    const table = new TableInvitationStorage({ listEntities, getEntity } as unknown as TableClient);
+    const options = { state: 'draft', limit: 50 } as const;
+    await expect(table.list({ ...options, limit: 51 })).rejects.toMatchObject({ reason: 'invalid' });
+    expect(listEntities).not.toHaveBeenCalled();
+    const first = await table.list(options);
+    expect(first).toEqual({ items: [], continuationToken: expect.any(String) });
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(getEntity).not.toHaveBeenCalled();
+    const continuationToken = first.continuationToken!;
+    await expect(table.list({ ...options, state: 'published', continuationToken })).rejects.toMatchObject({ reason: 'invalid' });
+    expect(await table.list({ ...options, continuationToken })).toEqual({ items: [summarize(legacy), summarize(current)] });
+    expect(byPage.mock.calls).toEqual([[{ maxPageSize: 50 }], [{ maxPageSize: 50, continuationToken: cursor }]]);
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(getEntity.mock.calls).toEqual([['invitations-v1', `event:${legacy.eventId}`]]);
+    for (const [query] of listEntities.mock.calls) {
+      expect(query.queryOptions.filter).toBe("PartitionKey eq 'invitations-v1' and RowKey ge 'event:' and RowKey lt 'event;' and state eq 'draft'");
+      expect(query.queryOptions.select).not.toContain('draftJson');
+      expect(query.queryOptions.select).not.toContain('publishedJson');
+    }
+  });
+
+  it('envía el ETag débil exacto en If-Match del lote y no reintenta un 503 de transporte', async () => {
+    const etag = `W/"datetime'2026-12-15T00%3A10%3A00.1234567Z'"`;
+    const validators: string[] = [];
+    const server = createServer(async (req, res) => {
+      let batch = '';
+      for await (const chunk of req) batch += chunk;
+      validators.push(/^if-match:[ \t]*([^\r\n]*)/im.exec(batch)?.[1] ?? '');
+      res.writeHead(503, { 'Retry-After': '0' }).end();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const { port } = server.address() as AddressInfo;
+      const table = TableInvitationStorage.fromConnectionString(
+        `DefaultEndpointsProtocol=http;AccountName=localinvites;AccountKey=${Buffer.alloc(32, 1).toString('base64')};TableEndpoint=http://127.0.0.1:${port}/localinvites;`);
+      const { record } = await repository().create(operator, draft);
+      await expect(table.commit(record, etag)).rejects.toMatchObject({ reason: 'unacknowledged' });
+      expect(validators).toEqual([etag]);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
   it.skipIf(process.env.TEST_INVITATIONS_AZURITE !== '1')('verifica transacciones reales en loopback', async () => {
     const connection = `DefaultEndpointsProtocol=http;AccountName=localinvites;AccountKey=${Buffer.alloc(32, 1).toString('base64')};TableEndpoint=http://127.0.0.1:18772/localinvites;`;
     const client = TableClient.fromConnectionString(connection, 'Invitations', { allowInsecureConnection: true });

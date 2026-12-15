@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { HttpRequest } from '@azure/functions';
+import { HttpRequest, InvocationContext } from '@azure/functions';
 import { describe, expect, it, vi } from 'vitest';
 import { adminRoutes, invitationAdmin } from '../src/invitations/admin.js';
 import { InvitationError } from '../src/invitations/model.js';
@@ -11,13 +11,15 @@ const { status: _status, eventId: _id, ...pilot } = JSON.parse(readFileSync('../
 const draft = { ...pilot, slug: 'fiesta-privada', schemaVersion: 1, timeZone: 'America/Montevideo' };
 const memory = () => new StoredInvitations(new MemoryInvitationStorage(), true);
 const principal = adminPrincipal('partytime-test', ['authenticated', 'invitation_admin']);
-function call(repo: InvitationRepository, op: keyof typeof adminRoutes, body?: unknown, id = '',
+async function call(repo: InvitationRepository, op: keyof typeof adminRoutes, body?: unknown, id = '',
   etag?: string, query = '', extra: Record<string, string> = {}) {
-  return invitationAdmin(op, new HttpRequest({ method: adminRoutes[op][0], url: `http://localhost/api/test${query}`,
+  const response = await invitationAdmin(op, new HttpRequest({ method: adminRoutes[op][0], url: `http://localhost/api/test${query}`,
     params: { id }, headers: { 'x-ms-client-principal': principal, 'content-type': 'application/json',
       ...(etag && { 'if-match': etag }), ...extra },
     ...(body !== undefined && { body: { string: typeof body === 'string' ? body : JSON.stringify(body) } }),
   }), () => repo, true);
+  expect(response.headers['Cache-Control']).toBe('no-store');
+  return response;
 }
 
 describe('contrato HTTP privado', () => {
@@ -37,10 +39,7 @@ describe('contrato HTTP privado', () => {
     const save = await call(repo, 'save', edited, eventId, (published.jsonBody as {etag:string}).etag);
     expect(save.status).toBe(200);
     const preview = await call(repo, 'preview', undefined, eventId);
-    expect(preview).toMatchObject({ headers: { 'Cache-Control': 'no-store' }, jsonBody: {
-      invitation: { eventId, slug: edited.slug, status: 'draft' },
-    } });
-    expect(JSON.stringify(preview.jsonBody)).not.toContain('updatedBy');
+    expect(preview.jsonBody).toEqual({ invitation: { ...edited, eventId, status: 'draft' } });
     expect(await call(repo, 'detail', undefined, eventId)).toMatchObject({ jsonBody: { record: {
       state: 'published', publicationVersion: 1, published: { slug: draft.slug }, updatedBy: 'partytime-test', publishedBy: 'partytime-test',
     } } });
@@ -50,6 +49,44 @@ describe('contrato HTTP privado', () => {
     const archived = await call(repo, 'archive', undefined, eventId, (save.jsonBody as {etag:string}).etag);
     expect(archived.status).toBe(200);
     expect(await call(repo, 'publish', undefined, eventId, (archived.jsonBody as {etag:string}).etag)).toMatchObject({ status: 409 });
+  });
+
+  it('no propaga detalles de Azure ni del operador a errores o logs', async () => {
+    const logHandler = vi.fn();
+    const context = new InvocationContext({ logHandler });
+    const error = Object.assign(new Error('AccountKey=clave-ficticia; request-id: interno'), {
+      name: 'error de admin@example.test', response: { url: 'https://storage.invalid/?sig=ficticia' },
+    });
+    const response = await invitationAdmin('list', new HttpRequest({ method: 'GET',
+      url: `http://localhost/api/test?slug=${draft.slug}`, headers: { 'x-ms-client-principal': principal },
+    }), () => { throw error; }, true, context);
+    expect(response.status).toBe(503);
+    expect(response.headers['Cache-Control']).toBe('no-store');
+    expect(response.jsonBody).toEqual({ error: { code: 'storage_unavailable', message: 'El almacenamiento no está disponible.' } });
+    expect(logHandler.mock.calls).toEqual([['error', JSON.stringify({
+      event: 'invitation_admin_api_error', operation: 'list', key: 'unavailable',
+    })]]);
+  });
+
+  it.skipIf(process.env.TEST_INVITATIONS_AZURITE !== '1')('conserva el ETag de Tables entre HTTP y dos ediciones concurrentes', async () => {
+    const connection = `DefaultEndpointsProtocol=http;AccountName=localinvites;AccountKey=${Buffer.alloc(32, 1).toString('base64')};TableEndpoint=http://127.0.0.1:18772/localinvites;`;
+    const repo = new StoredInvitations(TableInvitationStorage.fromConnectionString(connection), true);
+    const content = { ...draft, slug: `etag-${crypto.randomUUID()}` };
+    const created = await call(repo, 'create', content);
+    const { eventId, etag } = created.jsonBody as { eventId: string; etag: string };
+    expect(etag).toMatch(/^W\/"datetime'.+'"$/);
+    expect(created.headers).toMatchObject({ ETag: etag });
+    const detail = await call(repo, 'detail', undefined, eventId);
+    expect(detail).toMatchObject({ status: 200, headers: { ETag: etag }, jsonBody: { etag } });
+    const writes = await Promise.all(['primera', 'segunda'].map(title =>
+      call(repo, 'save', { ...content, event: { ...content.event, title } }, eventId, etag)));
+    expect(writes.map(r => r.status).sort()).toEqual([200, 412]);
+    expect(writes.find(r => r.status === 412)?.jsonBody).toMatchObject({ error: { code: 'etag_mismatch' } });
+    const winner = writes.find(r => r.status === 200)!.jsonBody as { etag: string };
+    expect(winner.etag).not.toBe(etag);
+    expect(await call(repo, 'detail', undefined, eventId)).toMatchObject({
+      headers: { ETag: winner.etag }, jsonBody: { etag: winner.etag },
+    });
   });
 
   it('pagina sin duplicar y rechaza cursores cruzados o filtros invalidos', async () => {

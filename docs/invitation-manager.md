@@ -239,10 +239,18 @@ Controles obligatorios en cada endpoint:
 
 1. Protección de ruta `/api/invitation-admin/*` en `staticwebapp.config.json` con `allowedRoles: ["invitation_admin"]`.
 2. Dentro de la Function y nuevamente en el repositorio: frontera `managed-swa`, principal `aad`, rol `authenticated` y rol `invitation_admin`.
-3. Validación antes de inicializar o tocar Storage. Los logs de error contienen solo operación, categoría y tipo de error; nunca contenido, slug, identidad, conexión ni excepciones internas.
+3. Validación antes de inicializar o tocar Storage. El handler solo registra el identificador fijo del evento, la operación y la categoría interna; no registra la excepción del SDK (ni siquiera su nombre), cabeceras, cuerpos ni identidades.
 4. `Cache-Control: no-store`, CSP restrictiva y `nosniff` en respuestas JSON.
 
 `x-ms-client-principal` es Base64, no una firma. La garantía de origen la da exclusivamente el ingreso administrado de SWA, que autentica e inyecta el principal; ni `Origin`, ni `Host`, ni una cabecera aportada por el cliente prueban procedencia. La variable `RSVP_INGRESS=managed-swa` se reutiliza como declaración de esa topología aunque su nombre sea histórico del RSVP. Habilitarla solo tras verificar que las Functions son administradas, sin entrada pública directa, y que SWA controla las cabeceras. En local se usa únicamente loopback con datos ficticios.
+
+### Verificación de ingreso en Azure (pendiente en producción)
+
+Antes de asignar el rol, un operador con acceso de lectura debe verificar **el entorno de producción**, no una vista previa. Conservar fecha, entorno, SHA desplegado y resultado de cada paso; no adjuntar identidades, cabeceras ni secretos.
+
+1. En el recurso **Static Web App → APIs**, seleccionar producción y comprobar que la API es **administrada por SWA**, no una Function App vinculada ni otro backend externo. Contrastar con el despliegue del mismo SHA que empaquetó `api/`. El workflow por sí solo no describe el recurso activo.
+2. Revisar en el inventario de Azure y la configuración de enrutamiento del entorno si otra Function App, gateway, proxy o dominio publica **ese mismo backend** sin pasar por SWA. Una API administrada se sirve por `/api` en el dominio SWA; no requiere una Function App del cliente con hostname público independiente. Si aparece un origen independiente, revisar en **Networking** de ese recurso su acceso público y restricciones efectivas. Si la topología es vinculada, hay una entrada alternativa o no hay permisos para descartar una, **no aprobar la frontera ni habilitar el gestor**. No cambiar recursos como parte de esta comprobación.
+3. Corroborar por el dominio SWA con el mismo GET de listado (`?limit=1`): sin sesión y con una sesión solo `rsvp_admin` debe denegarse sin registros; tras la asignación aprobada, con operador `invitation_admin` debe llegar a la Function. Esto verifica los roles en esa entrada, **no** la ausencia de otra entrada. Ni un 404 de un hostname supuesto, ni `RSVP_INGRESS=managed-swa`, ni una prueba con Core Tools son evidencia de aislamiento en producción.
 
 ### Asignación del rol
 
