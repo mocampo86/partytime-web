@@ -23,6 +23,9 @@ describe('frontera administrativa', () => {
     const params = { eventId: eventA.id, responseId: sampleRecord().id };
     try {
       vi.spyOn(runtime, 'createRuntimeDependencies').mockReturnValue(deps);
+      vi.spyOn(app, 'http').mockImplementation((_name, options) => {
+        registry.push({ method: options.methods![0]!, options });
+      });
       for (const [name, method] of [['get', 'GET'], ['post', 'POST'], ['deleteRequest', 'DELETE']] as const) {
         vi.spyOn(app, name).mockImplementation((_name, options) => { registry.push({ method, options }); });
       }
@@ -31,6 +34,10 @@ describe('frontera administrativa', () => {
         'POST invitations/{eventId}/rsvp', 'GET rsvp-admin/events', 'GET rsvp-admin/events/{eventId}/rsvps',
         'GET rsvp-admin/events/{eventId}/rsvps.csv', 'DELETE rsvp-admin/events/{eventId}/rsvps/{responseId}',
         'POST rsvp-admin/retention-purge',
+        'GET invitation-admin/invitations', 'POST invitation-admin/invitations',
+        'GET invitation-admin/invitations/{id}', 'PUT invitation-admin/invitations/{id}',
+        'GET invitation-admin/invitations/{id}/preview', 'POST invitation-admin/invitations/{id}/archive',
+        'POST invitation-admin/invitations/{id}/publish',
       ].sort());
       for (const { method, options } of registry) {
         const path = `/api/${options.route}`.replace('{eventId}', params.eventId).replace('{responseId}', params.responseId);
@@ -38,6 +45,20 @@ describe('frontera administrativa', () => {
           (r.route.endsWith('*') ? path.startsWith(r.route.slice(0, -1)) : path === r.route));
         if (options.route === 'invitations/{eventId}/rsvp') {
           expect(rule?.allowedRoles ?? ['anonymous']).toContain('anonymous');
+          continue;
+        }
+        if (options.route?.startsWith('invitation-admin/')) {
+          expect(rule?.allowedRoles, path).toEqual(['invitation_admin']);
+          for (const [ingress, roles, status] of [
+            ['managed-swa', undefined, 401], ['managed-swa', ['authenticated', 'rsvp_admin'], 403],
+            ['managed-swa', ['invitation_admin'], 401], ['', ['authenticated', 'invitation_admin'], 403],
+          ] as const) {
+            vi.stubEnv('RSVP_INGRESS', ingress);
+            const req = roles ? adminRequest(method, path.slice('/api'.length), {}, {}, adminUserId, [...roles]) :
+              new HttpRequest({ method, url: `http://localhost${path}` });
+            const result = await options.handler(req, new InvocationContext());
+            expect(result, path).toMatchObject({ status, headers: { 'Cache-Control': 'no-store' } });
+          }
           continue;
         }
         expect(rule?.allowedRoles, path).toEqual(['rsvp_admin']);
@@ -59,6 +80,7 @@ describe('frontera administrativa', () => {
       }
       for (const spy of storeCalls) expect(spy).not.toHaveBeenCalled();
     } finally {
+      vi.unstubAllEnvs();
       vi.restoreAllMocks();
     }
   });

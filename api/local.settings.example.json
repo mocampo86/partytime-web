@@ -4,6 +4,7 @@
     "AzureWebJobsStorage": "UseDevelopmentStorage=true",
     "FUNCTIONS_WORKER_RUNTIME": "node",
     "AZURE_TABLES_CONNECTION_STRING": "UseDevelopmentStorage=true",
+    "INVITATIONS_TABLE_NAME": "Invitations",
     "RSVP_TABLE_NAME": "Rsvps",
     "RSVP_RATE_LIMIT_TABLE_NAME": "RsvpRateLimits",
     "RSVP_RATE_LIMIT_SECRET": "replace-with-a-long-random-secret",

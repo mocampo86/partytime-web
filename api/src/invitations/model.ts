@@ -24,11 +24,12 @@ export type InvitationRecord = {
   createdAt: string;
   updatedAt: string;
   publishedAt?: string;
+  publishedBy?: string;
   updatedBy: string;
 };
 
 export class InvitationError extends Error {
-  constructor(readonly reason: 'invalid' | 'conflict' | 'not-found' | 'archived' | 'denied' | 'unacknowledged') {
+  constructor(readonly reason: 'invalid' | 'conflict' | 'stale' | 'not-found' | 'archived' | 'denied' | 'unacknowledged' | 'inconsistent') {
     super(`Invitation: ${reason}`);
   }
 }

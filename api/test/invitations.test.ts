@@ -12,9 +12,9 @@ const staticRoot = '../src/data/invitations';
 const pilot = JSON.parse(readFileSync(`${staticRoot}/events/prueba-rsvp.json`, 'utf8'));
 const { eventId: pilotId, status: _status, ...content } = pilot;
 const draft: EditableInvitation = { ...content, slug: 'nuevo-evento', schemaVersion: 1, timeZone: 'America/Montevideo' };
-const caller = (roles: string[], provider = 'aad') => ({ headers: new Headers({
+const caller = (roles: string[], provider = 'aad', userId = 'test-operator') => ({ headers: new Headers({
   'x-ms-client-principal': Buffer.from(JSON.stringify({
-    userId: 'test-operator', userRoles: roles, identityProvider: provider,
+    userId, userRoles: roles, identityProvider: provider,
   })).toString('base64'),
 }) });
 const operator = caller(['authenticated', 'invitation_admin']);
@@ -115,6 +115,19 @@ describe('catálogo privado v1', () => {
     await expect(repo.create(operator, draft)).rejects.toMatchObject({ reason: 'conflict' });
   });
 
+  it('conserva el publicador de la versión vigente después de una edición posterior', async () => {
+    const repo = repository();
+    const publisher = caller(['authenticated', 'invitation_admin'], 'aad', 'publisher');
+    const editor = caller(['authenticated', 'invitation_admin'], 'aad', 'editor');
+    const created = await repo.create(publisher, draft);
+    const published = await repo.edit(publisher, created.record.eventId, created.etag, { kind: 'publish' });
+    const saved = await repo.edit(editor, created.record.eventId, published.etag, {
+      kind: 'save', content: { ...draft, event: { ...draft.event, title: 'Edición posterior' } },
+    });
+    expect(saved.record).toMatchObject({ publishedBy: 'publisher', updatedBy: 'editor', publicationVersion: 1 });
+    expect((await repo.inspect(editor, created.record.eventId))?.record).toMatchObject({ publishedBy: 'publisher', updatedBy: 'editor' });
+  });
+
   it('no publica un borrador incompleto ni modifica su ETag al rechazarlo', async () => {
     const repo = repository();
     const { time: _time, utcOffset: _offset, ...event } = draft.event;
@@ -137,7 +150,27 @@ describe('catálogo privado v1', () => {
     const edits = await Promise.allSettled(['publish', 'archive'].map(kind =>
       repo.edit(operator, loser.record.eventId, loser.etag, { kind: kind as 'publish' | 'archive' })));
     expect(edits.filter(r => r.status === 'fulfilled')).toHaveLength(1);
-    expect(edits.find(r => r.status === 'rejected')).toMatchObject({ reason: { reason: 'conflict' } });
+    expect(edits.find(r => r.status === 'rejected')).toMatchObject({ reason: { reason: 'stale' } });
+  });
+
+  it('aplica el filtro de estado antes de paginar', async () => {
+    const ids = [
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000003',
+    ];
+    const repo = new StoredInvitations(new MemoryInvitationStorage(), true, () => ids.shift()!);
+    const first = await repo.create(operator, { ...draft, slug: 'pagina-a' });
+    const second = await repo.create(operator, { ...draft, slug: 'pagina-b' });
+    const third = await repo.create(operator, { ...draft, slug: 'pagina-c' });
+    await repo.edit(operator, second.record.eventId, second.etag, { kind: 'publish' });
+
+    expect(await repo.list(operator, { limit: 2, state: 'draft' })).toEqual({
+      items: [expect.objectContaining({ eventId: first.record.eventId }), expect.objectContaining({ eventId: third.record.eventId })],
+    });
+    expect(await repo.list(operator, { limit: 2, state: 'published' })).toEqual({
+      items: [expect.objectContaining({ eventId: second.record.eventId })],
+    });
   });
 
   it('separa ambos permisos y falla antes de leer o escribir el repositorio', async () => {
@@ -175,7 +208,7 @@ describe('adaptador Invitations de Table Storage', () => {
     const saves = await Promise.allSettled(['a', 'b'].map(suffix => repo.edit(operator, uuid, active.etag,
       { kind: 'save', content: { ...input, slug: `${input.slug}-${suffix}` } })));
     expect(saves.filter(s => s.status === 'fulfilled')).toHaveLength(1);
-    expect(saves.find(s => s.status === 'rejected')).toMatchObject({ reason: { reason: 'conflict' } });
+    expect(saves.find(s => s.status === 'rejected')).toMatchObject({ reason: { reason: 'stale' } });
     const saved = saves.find(s => s.status === 'fulfilled')!.value;
     expect(await repo.published(input.slug)).toMatchObject({ eventId: uuid });
     const next = await repo.edit(operator, uuid, saved.etag, { kind: 'publish' });
@@ -190,9 +223,10 @@ describe('adaptador Invitations de Table Storage', () => {
     const a = await repo.create(operator, draft);
     const uuid = a.record.eventId;
     const active = await repo.edit(operator, uuid, a.etag, { kind: 'publish' });
+    expect(active.record).toMatchObject({ publishedBy: 'test-operator' });
     const row = encodeRecord(active.record);
     expect(decodeRecord(uuid, row)).toEqual(active.record);
-    for (const change of [{ schemaVersion: 2 }, { eventId: id }, { publishedJson: '{' }, { publicationVersion: 0 }]) {
+    for (const change of [{ schemaVersion: 2 }, { eventId: id }, { publishedJson: '{' }, { publicationVersion: 0 }, { publishedBy: '' }]) {
       expect(() => decodeRecord(uuid, { ...row, ...change })).toThrow();
     }
     const table = TableInvitationStorage.fromConnectionString('UseDevelopmentStorage=true');
@@ -217,7 +251,7 @@ describe('adaptador Invitations de Table Storage', () => {
     ]);
     for (const statusCode of [409, 412]) {
       transaction.mockRejectedValueOnce({ statusCode });
-      await expect(table.commit(record, undefined, draft.slug)).rejects.toMatchObject({ reason: 'conflict' });
+      await expect(table.commit(record, undefined, draft.slug)).rejects.toMatchObject({ reason: statusCode === 412 ? 'stale' : 'conflict' });
     }
     for (const subResponses of [
       [{ status: 204 }, { status: 204 }],
