@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { eventTypes } from './data/event-types';
 import { getInvitationBySlug, invitations } from './data/invitations/loadInvitations';
 import { getServicePageBySlug } from './data/service-details';
@@ -27,6 +28,12 @@ const siteMetadata: PageMetadata = {
   openGraphTitle: 'PartyTime Uruguay | Experiencias para eventos',
   openGraphDescription:
     'Fotografía, filmación y experiencias interactivas para eventos. Espejo Mágico, Cabina Boomerang, Plataforma 360, Robot LED, PartyPic y Osos Teddy.',
+};
+const EventGallery = lazy(() => import('./gallery/EventGallery'));
+const galleryMetadata: PageMetadata = {
+  title: 'Galería privada | PartyTime',
+  description: 'Selección de fotografías del evento.',
+  robots: 'noindex, nofollow',
 };
 
 const contactMetadata: PageMetadata = {
@@ -94,6 +101,7 @@ export default function App() {
     invitationTemplateIds,
   );
   const serviceMatch = pathname.match(/^\/servicios\/([^/]+)$/);
+  const galleryMatch = pathname.match(/^\/eventos\/([a-z0-9][a-z0-9-]{0,63})$/);
   const servicePage = serviceMatch ? getServicePageBySlug(serviceMatch[1]) : null;
   const loadedInvitation =
     invitationRoute.kind === 'invitation'
@@ -143,7 +151,15 @@ export default function App() {
                   ? servicePage.detail.seo
                   : notFoundMetadata;
 
-  usePageMetadata(metadata);
+  usePageMetadata(galleryMatch ? galleryMetadata : metadata);
+
+  if (galleryMatch) {
+    return (
+      <Suspense fallback={<main>Cargando galería…</main>}>
+        <EventGallery key={galleryMatch[1]} id={galleryMatch[1]!} />
+      </Suspense>
+    );
+  }
 
   if (invitationRoute.kind === 'admin') {
     return <AdminRsvpPage />;

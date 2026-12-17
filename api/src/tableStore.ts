@@ -36,7 +36,7 @@ function isStatus(error: unknown, status: number) {
   return storageError?.statusCode === status || storageError?.code === String(status);
 }
 
-function isMissingEntity(error: unknown) {
+export function isMissingEntity(error: unknown) {
   const storageError = error as StorageError & {
     response?: { parsedBody?: { odataError?: { code?: string } } };
   };
@@ -62,7 +62,10 @@ export class AzureTableRsvpStore implements RsvpStore {
       throw new Error('Los nombres de tablas RSVP no son válidos para Azure Table Storage.');
     }
     this.rsvpTable = TableClient.fromConnectionString(connectionString, tableName);
-    this.rateLimitTable = TableClient.fromConnectionString(connectionString, rateLimitTableName);
+    this.rateLimitTable = TableClient.fromConnectionString(connectionString, rateLimitTableName, {
+      allowInsecureConnection: connectionString === 'UseDevelopmentStorage=true' ||
+        /TableEndpoint=http:\/\/(?:127\.0\.0\.1|localhost):/i.test(connectionString),
+    });
   }
 
   async createRsvp(
@@ -169,7 +172,7 @@ export class AzureTableRsvpStore implements RsvpStore {
     const rowKey = `${bucketKey}_${windowStartedAt}`;
     const expiresAt = new Date(Date.parse(windowStartedAt) + windowSeconds * 1_000).toISOString();
 
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < 16; attempt += 1) {
       try {
         const current = await this.rateLimitTable.getEntity<RateLimitEntity>(eventId, rowKey);
         const count = Number(current.count ?? 0);
@@ -204,6 +207,10 @@ export class AzureTableRsvpStore implements RsvpStore {
         } else if (!isStatus(error, 409) && !isStatus(error, 412)) {
           throw error;
         }
+        if (attempt + 1 < 16)
+          await new Promise((resolve) =>
+            setTimeout(resolve, 5 + Math.random() * (20 + attempt * 10)),
+          );
       }
     }
 

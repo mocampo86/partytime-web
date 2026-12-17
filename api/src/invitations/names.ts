@@ -4,6 +4,7 @@ const reservedInvitationSlugs = new Set([
   'admin',
   'assets',
   'contacto',
+  'eventos',
   'consultar-disponibilidad',
   'favicon.ico',
   'invitaciones',
