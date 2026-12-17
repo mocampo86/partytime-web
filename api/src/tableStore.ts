@@ -172,7 +172,7 @@ export class AzureTableRsvpStore implements RsvpStore {
     const rowKey = `${bucketKey}_${windowStartedAt}`;
     const expiresAt = new Date(Date.parse(windowStartedAt) + windowSeconds * 1_000).toISOString();
 
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < 16; attempt += 1) {
       try {
         const current = await this.rateLimitTable.getEntity<RateLimitEntity>(eventId, rowKey);
         const count = Number(current.count ?? 0);
@@ -207,6 +207,10 @@ export class AzureTableRsvpStore implements RsvpStore {
         } else if (!isStatus(error, 409) && !isStatus(error, 412)) {
           throw error;
         }
+        if (attempt + 1 < 16)
+          await new Promise((resolve) =>
+            setTimeout(resolve, 5 + Math.random() * (20 + attempt * 10)),
+          );
       }
     }
 

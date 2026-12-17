@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { TableClient } from '@azure/data-tables';
-import { MissingSetting, type GalleryEvent } from './config.js';
-import { deliver, message, type Client } from './email.js';
+import { type GalleryEvent } from './config.js';
+import {
+  classifyEmailError,
+  deliver,
+  message,
+  type Client,
+} from './email.js';
 import {
   digest,
   lookup,
@@ -16,7 +21,7 @@ import {
 } from './storage.js';
 import { GalleryError } from './validation.js';
 
-type Header = {
+export type Header = {
   reference: string;
   hash: string;
   created: string;
@@ -24,6 +29,14 @@ type Header = {
   index: string;
   ready: boolean;
   mail: string;
+  operationId?: string;
+  providerId?: string;
+  errorCode?: string;
+  mailAttempts?: number;
+  first: string;
+  last: string;
+  email: string;
+  phone: string;
 };
 export function chunks(photos: Entry[]) {
   const result: string[] = [];
@@ -104,6 +117,7 @@ export async function submit(
         index: current.key,
         ready: false,
         mail: 'pending',
+        mailAttempts: 0,
         ...client,
       });
     } catch (e) {
@@ -141,41 +155,48 @@ export async function submit(
   if (header.mail === 'pending') {
     const operationId = header.reference,
       entity = { partitionKey: event.id, rowKey, operationId };
+    let claimEtag: string | undefined;
     try {
-      await db.updateEntity({ ...entity, mail: 'sending' }, 'Merge', {
-        etag: header.etag,
-      });
+      claimEtag = (
+        await db.updateEntity(
+          {
+            ...entity,
+            mail: 'sending',
+            mailAttempts: (header.mailAttempts ?? 0) + 1,
+          },
+          'Merge',
+          { etag: header.etag },
+        )
+      ).etag;
     } catch (e) {
       // The receipt is already durable. Leave an unconfirmed claim for reconciliation.
       if (status(e) !== 412) console.warn('gallery_mail_claim_unconfirmed');
       return receipt;
     }
-    let state;
+    if (!claimEtag) return receipt;
+    let state: {
+      state: string;
+      providerId?: string;
+      errorCode?: string;
+    };
     try {
       state = await deliver(
         message(event, client, photos, header.reference, header.created),
         operationId,
       );
     } catch (e) {
-      const code = status(e);
-      state = {
-        state:
-          e instanceof MissingSetting ||
-          (code && [400, 401, 403, 413, 429].includes(code))
-            ? 'failed'
-            : 'uncertain',
-        errorCode:
-          e instanceof MissingSetting
-            ? 'email_configuration'
-            : code
-              ? `provider_${code}`
-              : 'unconfirmed',
-      };
+      state = classifyEmailError(e);
     }
+    const outcome = Object.fromEntries(
+      Object.entries(state).filter(
+        ([key, value]) => key !== 'state' && value !== undefined,
+      ),
+    );
     try {
       await db.updateEntity(
-        { ...entity, ...state, mail: state.state },
+        { ...entity, ...outcome, mail: state.state },
         'Merge',
+        { etag: claimEtag },
       );
     } catch {
       console.warn('gallery_mail_result_unconfirmed');

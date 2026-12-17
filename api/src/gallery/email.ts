@@ -1,13 +1,44 @@
 import { EmailClient } from '@azure/communication-email';
-import { type GalleryEvent, required } from './config.js';
+import { MissingSetting, type GalleryEvent, required } from './config.js';
 import type { contact } from './validation.js';
-import type { Entry } from './storage.js';
+import { status, type Entry } from './storage.js';
 
 export type Client = ReturnType<typeof contact>;
+export type MailPhoto = Pick<Entry, 'number' | 'path'>;
+export class EmailSendError extends Error {
+  constructor(
+    readonly phase: 'configuration' | 'submit' | 'poll',
+    readonly cause: unknown,
+  ) {
+    super(`Email ${phase} failed`);
+  }
+}
+export function classifyEmailError(error: unknown) {
+  const phase = error instanceof EmailSendError ? error.phase : undefined;
+  const cause = error instanceof EmailSendError ? error.cause : error;
+  const code = status(cause);
+  const configuration =
+    cause instanceof MissingSetting || phase === 'configuration';
+  const definiteRejection =
+    phase === 'submit' &&
+    code !== undefined &&
+    [400, 401, 403, 413, 429].includes(code);
+  const failed = configuration || definiteRejection;
+  return {
+    state: failed ? ('failed' as const) : ('uncertain' as const),
+    errorCode: configuration
+      ? 'email_configuration'
+      : definiteRejection
+        ? `provider_${code}`
+        : phase
+          ? `${phase}_unconfirmed`
+          : 'unconfirmed',
+  };
+}
 export function message(
   event: GalleryEvent,
   client: Client,
-  photos: Entry[],
+  photos: MailPhoto[],
   ref: string,
   created: string,
 ) {
@@ -32,17 +63,33 @@ export async function deliver(
   mail: ReturnType<typeof message>,
   operationId: string,
 ) {
-  const client = new EmailClient(required('GALLERY_EMAIL_CONNECTION_STRING'), {
-    retryOptions: { maxRetries: 0 },
-  });
+  let client: EmailClient;
+  try {
+    client = new EmailClient(required('GALLERY_EMAIL_CONNECTION_STRING'), {
+      retryOptions: { maxRetries: 0 },
+    });
+  } catch (error) {
+    throw new EmailSendError('configuration', error);
+  }
   const signal = AbortSignal.timeout(8000);
-  const poller = await client.beginSend(
-    { ...mail, senderAddress: required('GALLERY_EMAIL_SENDER') },
-    { operationId, abortSignal: signal, updateIntervalInMs: 1000 },
-  );
-  const result = await poller.pollUntilDone({ abortSignal: signal });
+  let poller: Awaited<ReturnType<EmailClient['beginSend']>>;
+  try {
+    poller = await client.beginSend(
+      { ...mail, senderAddress: required('GALLERY_EMAIL_SENDER') },
+      { operationId, abortSignal: signal, updateIntervalInMs: 1000 },
+    );
+  } catch (error) {
+    throw new EmailSendError('submit', error);
+  }
+  let result: Awaited<ReturnType<typeof poller.pollUntilDone>>;
+  try {
+    result = await poller.pollUntilDone({ abortSignal: signal });
+  } catch (error) {
+    throw new EmailSendError('poll', error);
+  }
   return {
     state: result.status === 'Succeeded' ? 'accepted' : 'failed',
     providerId: result.id,
+    errorCode: result.status === 'Succeeded' ? '' : result.status,
   };
 }

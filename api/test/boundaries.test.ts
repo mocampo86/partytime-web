@@ -127,12 +127,21 @@ describe('reintentos y retención', () => {
     expect(await deps.store.listRsvps(eventA.id)).toHaveLength(1);
   });
 
+  it('cabeceras verificadas de SWA separan el cupo por cliente aunque incluyan puertos', async () => {
+    const deps = testDependencies({ createId: randomUUID });
+    deps.config.rateLimitMaxRequests = 1;
+    const submit = (ip: string) => handleSubmitRsvp(rsvpRequest(eventA.id, payload, randomUUID(),
+      { 'x-forwarded-for': `${ip}:5500, 20.205.82.199:46830` }), undefined, deps);
+    expect((await submit('203.0.113.10')).status).toBe(201);
+    expect((await submit('203.0.113.11')).status).toBe(201);
+  });
+
   it.each([
-    [true, '192.0.2.1, 203.0.113.1', '192.0.2.2, 203.0.113.1'],
+    [true, '198.51.100.1, 203.0.113.10:5500, 20.205.82.199:46830', '198.51.100.2, 203.0.113.11:5500, 20.205.82.199:46830'],
     [true, 'invalid-a', 'invalid-b'],
     [false, '192.0.2.1', '192.0.2.2'],
-  ] as const)('cabeceras no confiables no multiplican el cupo', async (trust, first, second) => {
-    const deps = testDependencies();
+  ] as const)('cabeceras no confiables o ambiguas no multiplican el cupo', async (trust, first, second) => {
+    const deps = testDependencies({ createId: randomUUID });
     deps.config.trustForwardedIp = trust;
     deps.config.rateLimitMaxRequests = 1;
     const submit = (ip: string) => handleSubmitRsvp(rsvpRequest(eventA.id, payload, randomUUID(),

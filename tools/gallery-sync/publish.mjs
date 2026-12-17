@@ -72,7 +72,13 @@ async function immutable(client, data, type, metadata = {}) {
   }
 }
 
-export async function publish(event) {
+function superseded() {
+  const error = new Error('A newer gallery publication already committed');
+  error.name = 'PublicationSuperseded';
+  return error;
+}
+
+export async function publish(event, hooks = {}) {
   const target = previews(),
     db = table();
   const connection = process.env.GALLERY_SOURCE_CONNECTION_STRING;
@@ -183,15 +189,27 @@ export async function publish(event) {
     Buffer.from(JSON.stringify({ total: entries.length, pages })),
     'application/json',
   );
+  await hooks.beforeCommit?.({ event, key, fingerprint, entries, previous });
   const pointer = {
     partitionKey: event.id,
     rowKey: 'published',
     key,
     fingerprint,
+    total: entries.length,
+    publishedAt: new Date().toISOString(),
   };
-  if (previous)
-    await db.updateEntity(pointer, 'Replace', { etag: previous.etag });
-  else await db.createEntity(pointer);
+  try {
+    if (previous)
+      await db.updateEntity(pointer, 'Replace', { etag: previous.etag });
+    else await db.createEntity(pointer);
+  } catch (error) {
+    if ([409, 412].includes(status(error) ?? 0)) {
+      const current = await publication(event.id).catch(() => undefined);
+      if (current?.fingerprint === fingerprint && current.key === key) return;
+      throw superseded();
+    }
+    throw error;
+  }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

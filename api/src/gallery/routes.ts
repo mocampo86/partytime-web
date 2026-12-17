@@ -1,6 +1,6 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
-import { isIP } from 'node:net';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { app, type HttpRequest, type HttpResponseInit } from '@azure/functions';
+import { parseForwardedClientIp } from '../clientIp.js';
 import { jsonResponse } from '../http.js';
 import { AzureTableRsvpStore } from '../tableStore.js';
 import { catalog, required, type GalleryEvent } from './config.js';
@@ -16,6 +16,8 @@ import {
 } from './storage.js';
 import { submit } from './selections.js';
 import { contact, numbers, GalleryError } from './validation.js';
+
+export { parseForwardedClientIp };
 
 const endpoints = {
   info: ['GET', ''],
@@ -43,25 +45,30 @@ function sign(value: string) {
 }
 const equal = (a: string, b: string) =>
   timingSafeEqual(Buffer.from(sign(a)), Buffer.from(sign(b)));
-const signature = (e: GalleryEvent, exp: number) =>
-  sign(JSON.stringify(['session', e.id, exp, required(e.codeEnv)]));
-export function expiry(req: HttpRequest, e: GalleryEvent) {
+const signature = (e: GalleryEvent, exp: number, nonce: string) =>
+  sign(JSON.stringify(['session', e.id, exp, nonce, required(e.codeEnv)]));
+function verifiedSession(req: HttpRequest, e: GalleryEvent) {
   const token = req.headers
     .get('cookie')
     ?.split(/;\s*/)
     .find((s) => s.startsWith('pt_gallery='))
     ?.slice(11);
-  const [raw, mac, ...extra] = token?.split('.') ?? [];
+  const [raw, nonce, mac, ...extra] = token?.split('.') ?? [];
   const exp = Number(raw);
   if (
     extra.length ||
+    !token ||
+    !nonce ||
     !mac ||
     !Number.isSafeInteger(exp) ||
     exp <= Date.now() ||
-    !equal(signature(e, exp), mac)
+    !equal(signature(e, exp, nonce), mac)
   )
-    return 0;
-  return exp;
+    return undefined;
+  return { exp, token };
+}
+export function expiry(req: HttpRequest, e: GalleryEvent) {
+  return verifiedSession(req, e)?.exp ?? 0;
 }
 async function body(req: HttpRequest, keys: string[], limit: number) {
   if (req.headers.get('content-type')?.split(';')[0] !== 'application/json')
@@ -96,23 +103,38 @@ async function body(req: HttpRequest, keys: string[], limit: number) {
     throw new GalleryError(400, 'Solicitud inválida.');
   }
 }
-async function rate(req: HttpRequest, event: GalleryEvent, action: Action) {
-  const forwarded =
-    process.env.GALLERY_TRUST_SWA_IP === 'true' &&
-    process.env.RSVP_INGRESS === 'managed-swa' &&
-    req.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim();
-  const ip = forwarded && isIP(forwarded) ? forwarded : 'shared';
+function trustedClientIp(req: HttpRequest) {
+  return process.env.GALLERY_TRUST_SWA_IP === 'true' &&
+    process.env.RSVP_INGRESS === 'managed-swa'
+    ? parseForwardedClientIp(req.headers.get('x-forwarded-for'))
+    : undefined;
+}
+async function rate(
+  req: HttpRequest,
+  event: GalleryEvent,
+  action: Action,
+  sessionToken?: string,
+) {
   const store = new AzureTableRsvpStore(
     required('AZURE_TABLES_CONNECTION_STRING'),
     'Unused',
     process.env.GALLERY_RATE_TABLE_NAME || 'RsvpRateLimits',
   );
-  return store.hitRateLimit(
-    `gallery:${event.id}`,
-    sign(`${action}:${ip}`),
-    60,
-    action === 'session' ? 10 : action === 'selections' ? 20 : 240,
-    new Date(),
+  const partition = `gallery:${event.id}`,
+    now = new Date(),
+    hit = (bucket: string, limit: number) =>
+      store.hitRateLimit(partition, sign(`${action}:${bucket}`), 60, limit, now);
+  if (action === 'info') return hit('event', 600);
+  if (action === 'session') {
+    const eventQuota = await hit('event', 120);
+    if (!eventQuota.allowed) return eventQuota;
+    const ip = trustedClientIp(req);
+    return ip ? hit(`ip:${ip}`, 10) : { allowed: true };
+  }
+  if (!sessionToken) return { allowed: true };
+  return hit(
+    `session:${sessionToken}`,
+    action === 'selections' ? 20 : 240,
   );
 }
 export async function handle(
@@ -129,10 +151,11 @@ export async function handle(
       req.headers.get('origin') !== required('GALLERY_ORIGIN')
     )
       throw new GalleryError(403, 'Origen no permitido.');
-    const exp = expiry(req, event);
+    const session = verifiedSession(req, event),
+      exp = session?.exp ?? 0;
     if (action !== 'info' && action !== 'session' && !exp)
       throw new GalleryError(401, 'Ingresá el código para continuar.');
-    const quota = await rate(req, event, action);
+    const quota = await rate(req, event, action, session?.token);
     if (!quota.allowed)
       return galleryJson(
         429,
@@ -149,13 +172,14 @@ export async function handle(
       const { code } = await body(req, ['code'], 1024);
       if (typeof code !== 'string' || !equal(code, required(event.codeEnv)))
         throw new GalleryError(401, 'El código no es correcto.');
-      const until = Date.now() + ttl * 1000;
+      const until = Date.now() + ttl * 1000,
+        nonce = randomUUID();
       return {
         ...galleryJson(200, { authenticated: true }),
         cookies: [
           {
             name: 'pt_gallery',
-            value: `${until}.${signature(event, until)}`,
+            value: `${until}.${nonce}.${signature(event, until, nonce)}`,
             path: `/api/galleries/${event.id}`,
             httpOnly: true,
             secure: true,

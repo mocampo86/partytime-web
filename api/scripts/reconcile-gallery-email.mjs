@@ -11,7 +11,7 @@ import { table } from '../dist/gallery/storage.js';
 import { required } from '../dist/gallery/config.js';
 
 // Operator-only recovery. Never call the provider's send endpoint from this tool.
-async function reconcile(eventId, key) {
+async function reconcile(eventId, key, confirmation) {
   if (
     !/^[a-z0-9][a-z0-9-]{0,63}$/.test(eventId ?? '') ||
     !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(key ?? '')
@@ -23,7 +23,9 @@ async function reconcile(eventId, key) {
   if (
     !row.ready ||
     !['uncertain', 'sending'].includes(row.mail) ||
-    row.operationId !== row.reference
+    !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(
+      row.operationId ?? '',
+    )
   )
     throw Error('Not an ambiguous operation');
   const { url, credential } = parseClientArguments(
@@ -42,6 +44,21 @@ async function reconcile(eventId, key) {
       timeout: 10000,
     }),
   );
+  if (response.status === 404 && confirmation === '--confirm-not-submitted') {
+    await db.updateEntity(
+      {
+        partitionKey: eventId,
+        rowKey,
+        mail: 'failed',
+        providerId: '',
+        errorCode: 'operator_confirmed_not_submitted',
+      },
+      'Merge',
+      { etag: row.etag },
+    );
+    console.log('Operación marcada como fallo confirmado; puede evaluarse un reenvío manual.');
+    return;
+  }
   if (response.status !== 200) throw Error('Unconfirmed operation');
   const result = JSON.parse(response.bodyAsText);
   if (result.id?.toLowerCase() !== row.operationId.toLowerCase())
@@ -65,9 +82,21 @@ async function reconcile(eventId, key) {
   );
   console.log('Estado reconciliado:', result.status);
 }
-try {
-  await reconcile(...process.argv.slice(2));
-} catch {
-  console.error('No se pudo reconciliar; no se reenvió ningún correo.');
-  process.exitCode = 1;
+const args = process.argv.slice(2);
+if (
+  args.length < 2 ||
+  args.length > 3 ||
+  (args.length === 3 && args[2] !== '--confirm-not-submitted')
+) {
+  console.error(
+    'Uso: node api/scripts/reconcile-gallery-email.mjs <eventId> <clave-de-idempotencia> [--confirm-not-submitted]',
+  );
+  process.exitCode = 2;
+} else {
+  try {
+    await reconcile(...args);
+  } catch {
+    console.error('No se pudo reconciliar; no se reenvió ningún correo.');
+    process.exitCode = 1;
+  }
 }

@@ -24,18 +24,24 @@ export type Index = {
 };
 export const status = (e: unknown) =>
   (e as { statusCode?: number })?.statusCode;
-export function table() {
+function tableClient(name: string) {
+  if (!/^[A-Za-z][A-Za-z0-9]{2,62}$/.test(name))
+    throw new Error('Invalid table name');
   const connection = required('AZURE_TABLES_CONNECTION_STRING');
-  return TableClient.fromConnectionString(
-    connection,
-    process.env.GALLERY_TABLE_NAME || 'GalleryData',
-    {
-      allowInsecureConnection:
-        /TableEndpoint=http:\/\/(?:127\.0\.0\.1|localhost):/i.test(
-          connection,
-        ) || connection === 'UseDevelopmentStorage=true',
-    },
-  );
+  return TableClient.fromConnectionString(connection, name, {
+    allowInsecureConnection:
+      /TableEndpoint=http:\/\/(?:127\.0\.0\.1|localhost):/i.test(connection) ||
+      connection === 'UseDevelopmentStorage=true',
+  });
+}
+export function table() {
+  return tableClient(process.env.GALLERY_TABLE_NAME || 'GalleryData');
+}
+export function namedTable(name: string) {
+  return tableClient(name);
+}
+export function rateTable() {
+  return tableClient(process.env.GALLERY_RATE_TABLE_NAME || 'RsvpRateLimits');
 }
 export function previews() {
   return BlobServiceClient.fromConnectionString(

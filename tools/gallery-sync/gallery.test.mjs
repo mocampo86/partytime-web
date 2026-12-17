@@ -15,6 +15,16 @@ import {
   previews,
 } from '../../api/dist/gallery/storage.js';
 import { handle } from '../../api/dist/gallery/routes.js';
+import {
+  listMailAttention,
+  resendFailedSelection,
+} from '../../api/dist/gallery/mailRecovery.js';
+import {
+  purgeExpiredRateLimits,
+  purgeExpiredSelections,
+} from '../../api/dist/gallery/retention.js';
+import { cleanupPreviews } from './cleanup-previews.mjs';
+import { exportRows, restoreRows } from '../../api/dist/gallery/backup.js';
 
 const requireApi = createRequire(
   new URL('../../api/package.json', import.meta.url),
@@ -134,6 +144,30 @@ test(
       previews().create(),
       source.create(),
     ]);
+    const backupSource = TableClient.fromConnectionString(cs, 'BackupSource', {
+      allowInsecureConnection: true,
+    });
+    const backupTarget = TableClient.fromConnectionString(cs, 'BackupTarget', {
+      allowInsecureConnection: true,
+    });
+    await Promise.all([backupSource.createTable(), backupTarget.createTable()]);
+    await backupSource.createEntity({
+      partitionKey: 'evento',
+      rowKey: 'number:1',
+      number: 1,
+      ready: true,
+      path: 'album/foto.jpg',
+    });
+    const backupLines = [];
+    assert.equal(
+      await exportRows(backupSource, (line) => backupLines.push(line)),
+      1,
+    );
+    assert.equal(await restoreRows(backupTarget, backupLines), 1);
+    const restored = await backupTarget.getEntity('evento', 'number:1');
+    assert.equal(restored.number, 1);
+    assert.equal(restored.ready, true);
+    assert.equal(restored.path, 'album/foto.jpg');
     const concurrent = await Promise.all(
       ['a', 'b', 'a', 'c', 'd', 'b'].map((path) =>
         assign(table(), 'race', path),
@@ -143,7 +177,7 @@ test(
     assert.equal(concurrent[0], concurrent[2]);
     assert.equal(concurrent[1], concurrent[5]);
     let cookie = '';
-    const call = (action, body, key, ev = 'test') =>
+    const call = (action, body, key, ev = 'test', extraHeaders = {}) =>
       handle(
         action,
         new HttpRequest({
@@ -155,6 +189,7 @@ test(
             cookie,
             'content-type': 'application/json',
             ...(key && { 'idempotency-key': key }),
+            ...extraHeaders,
           },
           ...(body && { body: { string: JSON.stringify(body) } }),
         }),
@@ -164,6 +199,8 @@ test(
     const login = await call('session', { code: 'ficticio' });
     assert.equal(login.status, 200);
     cookie = `pt_gallery=${login.cookies[0].value}`;
+    const secondLogin = await call('session', { code: 'ficticio' });
+    assert.notEqual(secondLogin.cookies[0].value, login.cookies[0].value);
     assert.equal((await call('info')).jsonBody.authenticated, true);
     const originalCookie = cookie;
     cookie += 'tampered';
@@ -198,6 +235,33 @@ test(
     ]);
     assert.ok(publishers.some((p) => p.status === 'fulfilled'));
     assert.equal((await call('photos')).jsonBody.items[0].number, 1);
+    const staleEvent = { ...event, id: 'stale', prefix: 'stale/' };
+    await source.getBlockBlobClient('stale/a.jpg').uploadData(sample);
+    await assert.rejects(
+      publish(staleEvent, {
+        beforeCommit: async () => {
+          await source.getBlockBlobClient('stale/b.jpg').uploadData(sample);
+          await publish(staleEvent);
+        },
+      }),
+      (error) => error.name === 'PublicationSuperseded',
+    );
+    const stalePointer = await publication(staleEvent.id);
+    assert.equal((await read(previews(), stalePointer.key)).total, 2);
+    await source.getBlockBlobClient('stale/c.jpg').uploadData(sample);
+    await assert.rejects(
+      publish(staleEvent, {
+        beforeCommit: async () => {
+          throw Error('simulated interruption');
+        },
+      }),
+    );
+    assert.equal((await publication(staleEvent.id)).key, stalePointer.key);
+    await publish(staleEvent);
+    assert.equal(
+      (await read(previews(), (await publication(staleEvent.id)).key)).total,
+      3,
+    );
     for (let i = 0; i < count; i += 16)
       await Promise.all(
         Array.from({ length: Math.min(16, count - i) }, (_, n) =>
@@ -247,6 +311,7 @@ test(
     assert.equal(row.ready, true);
     assert.equal(row.mail, 'failed');
     assert.equal(row.errorCode, 'email_configuration');
+    assert.equal(row.mailAttempts, 1);
     const details = [];
     for await (const chunk of table().listEntities({
       queryOptions: { filter: `PartitionKey eq '${receipt.reference}'` },
@@ -254,6 +319,71 @@ test(
       details.push(...JSON.parse(chunk.items));
     assert.equal(details.length, count);
     assert.deepEqual(details[0], [1, first.path]);
+    const attention = await listMailAttention(event.id, table());
+    assert.equal(attention.length, 1);
+    assert.equal(attention[0].mail, 'failed');
+    assert.equal('email' in attention[0], false);
+    const sent = [];
+    const send = async (mail, operationId) => {
+      sent.push({ mail, operationId });
+      return { state: 'accepted', providerId: operationId, errorCode: '' };
+    };
+    const recovered = await resendFailedSelection(event, key, {
+      db: table(),
+      send,
+    });
+    assert.equal(recovered.state, 'accepted');
+    assert.equal(recovered.recorded, true);
+    assert.equal(sent.length, 1);
+    assert.notEqual(sent[0].operationId, receipt.reference);
+    assert.ok(sent[0].mail.content.plainText.includes('- #0001'));
+    assert.ok(sent[0].mail.content.plainText.includes(first.path));
+    const recoveredRow = await table().getEntity(event.id, 'selection:' + key);
+    assert.equal(recoveredRow.mail, 'accepted');
+    assert.equal(recoveredRow.mailAttempts, 2);
+    await assert.rejects(
+      resendFailedSelection(event, key, { db: table(), send }),
+      /fallo confirmado/,
+    );
+    await table().updateEntity(
+      {
+        partitionKey: event.id,
+        rowKey: 'selection:' + key,
+        mail: 'failed',
+        errorCode: 'test_failure',
+      },
+      'Merge',
+    );
+    const concurrentSends = [];
+    const concurrentSend = async (mail, operationId) => {
+      concurrentSends.push(operationId);
+      return { state: 'accepted', providerId: operationId, errorCode: '' };
+    };
+    const recoveryRace = await Promise.allSettled([
+      resendFailedSelection(event, key, { db: table(), send: concurrentSend }),
+      resendFailedSelection(event, key, { db: table(), send: concurrentSend }),
+    ]);
+    assert.equal(concurrentSends.length, 1);
+    assert.equal(
+      recoveryRace.filter((result) => result.status === 'fulfilled').length,
+      1,
+    );
+    await table().updateEntity(
+      {
+        partitionKey: event.id,
+        rowKey: 'selection:' + key,
+        mail: 'uncertain',
+      },
+      'Merge',
+    );
+    await assert.rejects(
+      resendFailedSelection(event, key, {
+        db: table(),
+        send: concurrentSend,
+      }),
+      /fallo confirmado/,
+    );
+    assert.equal(concurrentSends.length, 1);
     await source.getBlockBlobClient(first.path).delete();
     await source.getBlockBlobClient('album/new.png').uploadData(sample);
     await publish(event);
@@ -268,11 +398,122 @@ test(
       resolved.map((p) => p.number),
       [2, count + 1],
     );
-    let throttled = false;
-    for (let i = 0; i < 12; i++)
-      if ((await call('session', { code: 'bad' })).status === 429)
-        throttled = true;
-    assert.ok(throttled);
+    process.env.GALLERY_TRUST_SWA_IP = 'true';
+    process.env.RSVP_INGRESS = 'managed-swa';
+    const forwarded = (ip) => ({
+      'x-forwarded-for': `${ip}:5500, 20.205.82.199:46830`,
+    });
+    const concurrentClients = await Promise.all([
+      ...Array.from({ length: 12 }, () =>
+        call('session', { code: 'bad' }, undefined, undefined, forwarded('203.0.113.10')),
+      ),
+      ...Array.from({ length: 8 }, () =>
+        call('session', { code: 'bad' }, undefined, undefined, forwarded('203.0.113.11')),
+      ),
+    ]);
+    assert.ok(
+      concurrentClients.slice(0, 12).some((response) => response.status === 429),
+    );
+    assert.ok(
+      concurrentClients.slice(12).every((response) => response.status === 401),
+    );
+    await table().updateEntity(
+      {
+        partitionKey: event.id,
+        rowKey: 'selection:' + key,
+        created: '2000-01-01T00:00:00.000Z',
+      },
+      'Merge',
+    );
+    const drySelections = await purgeExpiredSelections(
+      table(),
+      [event.id],
+      new Date(),
+      false,
+    );
+    assert.equal(drySelections.selectionCandidates, 1);
+    assert.ok(drySelections.detailCandidates > 0);
+    assert.equal(drySelections.selectionsDeleted, 0);
+    await table().getEntity(event.id, 'selection:' + key);
+    const purgedSelections = await purgeExpiredSelections(
+      table(),
+      [event.id],
+      new Date(),
+      true,
+    );
+    assert.equal(purgedSelections.selectionsDeleted, 1);
+    assert.equal(purgedSelections.detailsDeleted, drySelections.detailCandidates);
+    assert.equal(purgedSelections.errors, 0);
+    await assert.rejects(table().getEntity(event.id, 'selection:' + key));
+    let remainingDetails = 0;
+    for await (const unused of table().listEntities({
+      queryOptions: { filter: `PartitionKey eq '${receipt.reference}'` },
+    }))
+      remainingDetails += 1;
+    assert.equal(remainingDetails, 0);
+    assert.ok(await table().getEntity(event.id, 'counter'));
+    assert.ok(await table().getEntity(event.id, 'number:1'));
+    assert.ok((await table().getEntity(event.id, 'published')).key);
+    const limits = TableClient.fromConnectionString(cs, 'GalleryLimits', {
+      allowInsecureConnection: true,
+    });
+    const expired = '2000-01-01T00:00:00.000Z';
+    await limits.createEntity({
+      partitionKey: 'gallery:test',
+      rowKey: 'retention-expired',
+      count: 1,
+      windowStartedAt: expired,
+      expiresAt: expired,
+    });
+    await limits.createEntity({
+      partitionKey: 'other',
+      rowKey: 'retention-expired',
+      count: 1,
+      windowStartedAt: expired,
+      expiresAt: expired,
+    });
+    const dryRates = await purgeExpiredRateLimits(
+      limits,
+      [event.id],
+      new Date(),
+      false,
+    );
+    assert.ok(dryRates.candidates >= 1);
+    await limits.getEntity('gallery:test', 'retention-expired');
+    const purgedRates = await purgeExpiredRateLimits(
+      limits,
+      [event.id],
+      new Date(),
+      true,
+    );
+    assert.ok(purgedRates.deleted >= 1);
+    assert.equal(purgedRates.errors, 0);
+    await assert.rejects(limits.getEntity('gallery:test', 'retention-expired'));
+    assert.ok(await limits.getEntity('other', 'retention-expired'));
+    const finalPointer = await publication(event.id);
+    const finalIndex = await read(previews(), finalPointer.key);
+    const liveEntry = (await read(previews(), finalIndex.pages[0].key))[0];
+    const orphan = previews().getBlockBlobClient(
+      `${event.id}/preview/orphan-cleanup.webp`,
+    );
+    await orphan.uploadData(sample);
+    const cleanupCutoff = new Date(Date.now() + 60_000);
+    const dryCleanup = await cleanupPreviews(event.id, {
+      cutoff: cleanupCutoff,
+      confirmDelete: false,
+    });
+    assert.ok(dryCleanup.candidates >= 1);
+    assert.equal(dryCleanup.deleted, 0);
+    await orphan.getProperties();
+    const cleanupResult = await cleanupPreviews(event.id, {
+      cutoff: cleanupCutoff,
+      confirmDelete: true,
+    });
+    assert.ok(cleanupResult.deleted >= 1);
+    assert.equal(cleanupResult.errors, 0);
+    await assert.rejects(orphan.getProperties());
+    await previews().getBlockBlobClient(liveEntry.blob).getProperties();
+    await previews().getBlockBlobClient(finalPointer.key).getProperties();
     process.env.GALLERY_EVENTS_JSON = JSON.stringify([
       { ...event, active: false },
     ]);

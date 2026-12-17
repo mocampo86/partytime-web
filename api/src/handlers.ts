@@ -8,6 +8,7 @@ import {
   sha256Hex,
   type AdminAccessMap,
 } from './auth.js';
+import { parseForwardedClientIp } from './clientIp.js';
 import { ConfigurationError, hmacSha256Hex } from './config.js';
 import {
   RSVP_LIMITS,
@@ -78,8 +79,10 @@ function dependencyFailure(error: unknown): ApiFailure {
 }
 
 function rateLimitBucket(request: HttpRequest, eventId: string, config: ApiDependencies['config']) {
-  const peer = config.trustForwardedIp && request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim();
-  const family = peer && !peer.includes('%') && isIP(peer);
+  const peer = config.trustForwardedIp
+    ? parseForwardedClientIp(request.headers.get('x-forwarded-for'))
+    : undefined;
+  const family = peer && isIP(peer);
   const ip = peer && family ? (family === 6 ? new URL(`http://[${peer}]/`).hostname : peer) : 'shared';
   return hmacSha256Hex(config.rateLimitSecret, `${ip}:${eventId}`);
 }
