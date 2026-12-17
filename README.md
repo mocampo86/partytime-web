@@ -43,6 +43,10 @@ src/
 
 The public website remains a static React application. RSVP persistence is isolated in the managed Azure Functions API under `api/`; no secrets or guest lists belong in the frontend. SSR, CMS, analytics and a general administration system remain intentionally out of scope. The initial public language is Spanish; branding and final contact configuration will be supplied in later User Stories.
 
+## Galerías de selección
+
+Para las galerías privadas de selección (independientes de invitaciones y RSVP), ver [configuración, publicación automática y recuperación de selecciones](docs/galerias.md).
+
 ## Digital invitations
 
 See `docs/invitaciones.md` for event configuration, template extension, privacy/SEO notes and the pending real RSVP integration.

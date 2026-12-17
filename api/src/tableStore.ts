@@ -36,7 +36,7 @@ function isStatus(error: unknown, status: number) {
   return storageError?.statusCode === status || storageError?.code === String(status);
 }
 
-function isMissingEntity(error: unknown) {
+export function isMissingEntity(error: unknown) {
   const storageError = error as StorageError & {
     response?: { parsedBody?: { odataError?: { code?: string } } };
   };
@@ -62,7 +62,10 @@ export class AzureTableRsvpStore implements RsvpStore {
       throw new Error('Los nombres de tablas RSVP no son válidos para Azure Table Storage.');
     }
     this.rsvpTable = TableClient.fromConnectionString(connectionString, tableName);
-    this.rateLimitTable = TableClient.fromConnectionString(connectionString, rateLimitTableName);
+    this.rateLimitTable = TableClient.fromConnectionString(connectionString, rateLimitTableName, {
+      allowInsecureConnection: connectionString === 'UseDevelopmentStorage=true' ||
+        /TableEndpoint=http:\/\/(?:127\.0\.0\.1|localhost):/i.test(connectionString),
+    });
   }
 
   async createRsvp(

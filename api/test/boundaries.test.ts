@@ -31,6 +31,8 @@ describe('frontera administrativa', () => {
       }
       await import('../src/index.js');
       expect(registry.map(({ method, options }) => `${method} ${options.route}`).sort()).toEqual([
+        'GET galleries/{eventId}', 'POST galleries/{eventId}/session', 'GET galleries/{eventId}/photos',
+        'POST galleries/{eventId}/photos/resolve', 'POST galleries/{eventId}/selections',
         'POST invitations/{eventId}/rsvp', 'GET rsvp-admin/events', 'GET rsvp-admin/events/{eventId}/rsvps',
         'GET rsvp-admin/events/{eventId}/rsvps.csv', 'DELETE rsvp-admin/events/{eventId}/rsvps/{responseId}',
         'POST rsvp-admin/retention-purge',
@@ -43,6 +45,13 @@ describe('frontera administrativa', () => {
         const path = `/api/${options.route}`.replace('{eventId}', params.eventId).replace('{responseId}', params.responseId);
         const rule = rules.find(r => (!r.methods || r.methods.includes(method)) &&
           (r.route.endsWith('*') ? path.startsWith(r.route.slice(0, -1)) : path === r.route));
+        if (options.route?.startsWith('galleries/')) {
+          vi.stubEnv('GALLERY_EVENTS_JSON', '[]');
+          expect(rule?.allowedRoles ?? ['anonymous']).toContain('anonymous');
+          const req = new HttpRequest({method,url:`http://localhost${path}`,params});
+          expect(await options.handler(req,new InvocationContext())).toMatchObject({status:404});
+          continue;
+        }
         if (options.route === 'invitations/{eventId}/rsvp') {
           expect(rule?.allowedRoles ?? ['anonymous']).toContain('anonymous');
           continue;

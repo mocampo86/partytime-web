@@ -1,6 +1,11 @@
 {
   "routes": [
     {
+      "route": "/eventos/*",
+      "rewrite": "/index.html",
+      "headers": { "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" }
+    },
+    {
       "route": "/api/invitation-admin/*",
       "allowedRoles": ["invitation_admin"],
       "headers": { "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" }

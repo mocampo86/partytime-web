@@ -1,4 +1,5 @@
 import { app, type HttpRequest, type InvocationContext } from '@azure/functions';
+import { registerGallery } from './gallery/routes.js';
 import { createRuntimeDependencies, type ApiDependencies } from './dependencies.js';
 import { adminRoutes, invitationAdmin } from './invitations/admin.js';
 import {
@@ -11,6 +12,7 @@ import {
 } from './handlers.js';
 
 let dependencies: ApiDependencies | undefined;
+registerGallery();
 
 for (const key of Object.keys(adminRoutes) as (keyof typeof adminRoutes)[]) {
   const [method, suffix] = adminRoutes[key];

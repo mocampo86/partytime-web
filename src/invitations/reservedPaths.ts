@@ -6,6 +6,8 @@ export function isReservedInvitationPath(pathname: string) {
   return (
     normalizedPath === '/' ||
     normalizedPath === '/admin' ||
+    normalizedPath === '/eventos' ||
+    normalizedPath.startsWith('/eventos/') ||
     normalizedPath.startsWith('/admin/') ||
     normalizedPath === '/contacto' ||
     normalizedPath === '/consultar-disponibilidad' ||

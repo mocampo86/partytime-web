@@ -1,0 +1,31 @@
+name: Publicar galerias
+on:
+  schedule:
+    - cron: "13,43 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: gallery-publisher
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && vars.GALLERY_SYNC_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix api ci && npm --prefix api run build && npm --prefix tools/gallery-sync ci --omit=dev
+      - run: npm --prefix tools/gallery-sync run sync
+        env:
+          GALLERY_EVENTS_JSON: ${{ vars.GALLERY_EVENTS_JSON }}
+          AZURE_TABLES_CONNECTION_STRING: ${{ secrets.GALLERY_TABLE_CONNECTION }}
+          GALLERY_TABLE_NAME: ${{ vars.GALLERY_TABLE_NAME }}
+          GALLERY_SOURCE_CONNECTION_STRING: ${{ secrets.GALLERY_SOURCE_CONNECTION_STRING }}
+          GALLERY_BLOB_CONNECTION_STRING: ${{ secrets.GALLERY_BLOB_CONNECTION_STRING }}
+          GALLERY_PREVIEW_CONTAINER: ${{ vars.GALLERY_PREVIEW_CONTAINER }}
