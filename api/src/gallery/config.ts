@@ -58,8 +58,8 @@ export function catalog(): GalleryEvent[] {
       (e.date !== undefined &&
         (!/^\d{4}-\d\d-\d\d$/.test(e.date) || !validDate(e.date))) ||
       !Number.isFinite(e.watermarkOpacity) ||
-      e.watermarkOpacity < 0.15 ||
-      e.watermarkOpacity > 0.85
+      (e.watermarkOpacity !== 0 &&
+        (e.watermarkOpacity < 0.15 || e.watermarkOpacity > 0.85))
     )
       throw new Error('Invalid gallery configuration');
     ids.add(e.id);

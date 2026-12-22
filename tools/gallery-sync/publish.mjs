@@ -37,15 +37,16 @@ export async function renderPreview(buffer, opacity) {
     })
     .png()
     .toBuffer({ resolveWithObject: true });
-  const size = Math.max(1, Math.min(width / 6, height / 3));
-  const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg"><g opacity="${opacity}"><text x="50%" y="50%" dy=".35em" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="${size}" stroke="#151515" stroke-width="${size / 45}" fill="white">PartyTime</text></g></svg>`;
+  let rendered = sharp(data);
+  if (opacity > 0) {
+    const size = Math.max(1, Math.min(width / 6, height / 3));
+    const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg"><g opacity="${opacity}"><text x="50%" y="50%" dy=".35em" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="${size}" stroke="#151515" stroke-width="${size / 45}" fill="white">PartyTime</text></g></svg>`;
+    rendered = rendered.composite([{ input: Buffer.from(svg) }]);
+  }
   return {
     width,
     height,
-    data: await sharp(data)
-      .composite([{ input: Buffer.from(svg) }])
-      .webp({ quality: 78 })
-      .toBuffer(),
+    data: await rendered.webp({ quality: 78 }).toBuffer(),
   };
 }
 

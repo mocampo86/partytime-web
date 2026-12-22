@@ -55,10 +55,17 @@ it('rejects inactive, forged, missing and cross-origin access without touching s
   for (const invalid of [
     { ...event, containerUrl: event.containerUrl + '?sig=secret' },
     { ...event, date: '2026-02-29' },
+    { ...event, watermarkOpacity: 0.1 },
+    { ...event, watermarkOpacity: 0.86 },
   ]) {
     vi.stubEnv('GALLERY_EVENTS_JSON', JSON.stringify([invalid]));
     expect(() => catalog()).toThrow();
   }
+  vi.stubEnv(
+    'GALLERY_EVENTS_JSON',
+    JSON.stringify([{ ...event, watermarkOpacity: 0 }]),
+  );
+  expect(catalog().map((e) => e.watermarkOpacity)).toEqual([0]);
   vi.stubEnv('GALLERY_EVENTS_JSON', '{}');
   expect(() => catalog()).toThrow();
 });
