@@ -5,7 +5,6 @@ import {
   classifyEmailError,
   deliver,
   message,
-  type Client,
 } from './email.js';
 import {
   digest,
@@ -19,7 +18,11 @@ import {
   type Entry,
   type Index,
 } from './storage.js';
-import { GalleryError } from './validation.js';
+import {
+  GalleryError,
+  type DeliveryFormat,
+  type SelectionContact,
+} from './validation.js';
 
 export type Header = {
   reference: string;
@@ -37,6 +40,7 @@ export type Header = {
   last: string;
   email: string;
   phone: string;
+  deliveryFormat?: DeliveryFormat;
 };
 export function chunks(photos: Entry[]) {
   const result: string[] = [];
@@ -73,7 +77,7 @@ async function details(db: TableClient, ref: string, photos: Entry[]) {
 export async function submit(
   event: GalleryEvent,
   key: string,
-  client: Client,
+  client: SelectionContact,
   ids: number[],
 ) {
   const db = table(),

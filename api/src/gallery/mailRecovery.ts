@@ -9,7 +9,11 @@ import {
 } from './email.js';
 import type { Header } from './selections.js';
 import { lookup, status, table } from './storage.js';
-import { contact, GalleryError } from './validation.js';
+import {
+  contact,
+  existingDeliveryFormat,
+  GalleryError,
+} from './validation.js';
 
 const eventPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const keyPattern = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
@@ -123,9 +127,14 @@ export async function resendFailedSelection(
   }
   if (!claimEtag) throw new GalleryError(409, 'No se pudo reclamar la solicitud.');
   let state: { state: string; providerId?: string; errorCode?: string };
+  const contactDetails = contact(row),
+    format = existingDeliveryFormat(row.deliveryFormat),
+    client = format
+      ? { ...contactDetails, deliveryFormat: format }
+      : contactDetails;
   try {
     state = await send(
-      message(event, contact(row), photos, row.reference, row.created),
+      message(event, client, photos, row.reference, row.created),
       operationId,
     );
   } catch (error) {

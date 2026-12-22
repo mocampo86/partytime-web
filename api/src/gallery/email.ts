@@ -1,9 +1,15 @@
 import { EmailClient } from '@azure/communication-email';
 import { MissingSetting, type GalleryEvent, required } from './config.js';
-import type { contact } from './validation.js';
+import {
+  deliveryFormatLabel,
+  type contact,
+  type DeliveryFormat,
+} from './validation.js';
 import { status, type Entry } from './storage.js';
 
-export type Client = ReturnType<typeof contact>;
+export type Client = ReturnType<typeof contact> & {
+  deliveryFormat?: DeliveryFormat;
+};
 export type MailPhoto = Pick<Entry, 'number' | 'path'>;
 export class EmailSendError extends Error {
   constructor(
@@ -50,7 +56,7 @@ export function message(
       subject: `Nueva selección de fotografías | ${event.name}`,
       plainText: [
         `Evento\nNombre: ${event.name}\nIdentificador: ${event.id}\nReferencia: ${ref}`,
-        `Datos del cliente\nNombre: ${client.first}\nApellido: ${client.last}\nCorreo: ${client.email}\nCelular: ${client.phone}`,
+        `Datos del cliente\nNombre: ${client.first}\nApellido: ${client.last}\nCorreo: ${client.email}\nCelular: ${client.phone}\nFormato de entrega: ${deliveryFormatLabel(client.deliveryFormat)}`,
         `Fotografías seleccionadas\n${photos.map((p) => `- ${label(p.number)}`).join('\n')}`,
         `Total de fotografías: ${photos.length}`,
         `Fecha y hora de envío: ${new Intl.DateTimeFormat('es-UY', { timeZone: 'America/Montevideo', dateStyle: 'short', timeStyle: 'medium' }).format(new Date(created))} (Uruguay)`,

@@ -16,7 +16,8 @@ test('mobile and desktop: direct navigation, reload, multi-page selection and sa
   for (const width of [375, 1280]) {
     const page = await browser.newPage({ viewport: { width, height: 800 } });
     let auth = false;
-    const attempts = [];
+    const attempts = [],
+      formats = [];
     const photo = (n) => ({
       number: n,
       width: 400,
@@ -43,7 +44,13 @@ test('mobile and desktop: direct navigation, reload, multi-page selection and sa
         json = { total: 49, items: req.postDataJSON().numbers.map(photo) };
       else if (path.endsWith('/selections')) {
         attempts.push(req.headers()['idempotency-key']);
+        formats.push(req.postDataJSON().deliveryFormat);
         if (attempts.length === 1) return route.abort('connectionreset');
+        if (attempts.length === 2)
+          return route.fulfill({
+            status: 500,
+            json: { message: 'Error de prueba' },
+          });
         json = {
           stored: true,
           count: 2,
@@ -94,17 +101,26 @@ test('mobile and desktop: direct navigation, reload, multi-page selection and sa
     }))
       await page.getByLabel(field, { exact: true }).fill(value);
     await confirm.click();
+    assert.equal(attempts.length, 0);
+    await page.getByRole('radio', { name: 'Digitales', exact: true }).check();
+    await confirm.click();
     await page.getByRole('alert').waitFor();
     assert.equal(
       await page.evaluate(() => localStorage.getItem('partytime.gallery.test')),
       '[1,49]',
     );
     await confirm.click();
+    await page.getByText('Error de prueba', { exact: true }).waitFor();
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[0], attempts[1]);
+    await page.getByRole('radio', { name: 'Impresas', exact: true }).check();
+    await confirm.click();
     await page
       .getByRole('heading', { name: '¡Recibimos tu selección!' })
       .waitFor();
-    assert.equal(attempts.length, 2);
-    assert.equal(attempts[0], attempts[1]);
+    assert.equal(attempts.length, 3);
+    assert.notEqual(attempts[1], attempts[2]);
+    assert.deepEqual(formats, ['digital', 'digital', 'printed']);
     assert.equal(
       await page.evaluate(() => localStorage.getItem('partytime.gallery.test')),
       '[]',

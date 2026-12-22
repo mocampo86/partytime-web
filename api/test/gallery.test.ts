@@ -9,7 +9,7 @@ import {
   message,
 } from '../src/gallery/email.js';
 import { handle, parseForwardedClientIp } from '../src/gallery/routes.js';
-import { contact, numbers } from '../src/gallery/validation.js';
+import { contact, numbers, selectionContact } from '../src/gallery/validation.js';
 import { chunks } from '../src/gallery/selections.js';
 import { parseBackupLine, serializeEntity } from '../src/gallery/backup.js';
 
@@ -62,13 +62,24 @@ it('rejects inactive, forged, missing and cross-origin access without touching s
   vi.stubEnv('GALLERY_EVENTS_JSON', '{}');
   expect(() => catalog()).toThrow();
 });
-it('validates contacts and keeps Table string properties below the service limit for long Unicode paths', () => {
+it('validates contacts, delivery formats and Table string limits for long Unicode paths', () => {
   expect(contact({ ...customer, phone: '099 123 456' })).toEqual(customer);
   expect(contact({ ...customer, phone: '00 34 600 123 456' }).phone).toBe(
     '+34600123456',
   );
   expect(() => contact({ ...customer, email: 'x\r\nbad' })).toThrow();
   expect(() => contact({ ...customer, phone: '12' })).toThrow();
+  for (const deliveryFormat of ['printed', 'digital', 'both'] as const)
+    expect(selectionContact({ ...customer, deliveryFormat })).toEqual({
+      ...customer,
+      deliveryFormat,
+    });
+  expect(() => selectionContact(customer)).toThrow(
+    'Elegí cómo querés recibir tus fotos.',
+  );
+  expect(() =>
+    selectionContact({ ...customer, deliveryFormat: 'print' }),
+  ).toThrow('Elegí cómo querés recibir tus fotos.');
   expect(numbers([15, 2, 2])).toEqual([2, 15]);
   const photos = Array.from({ length: 1250 }, (_, i) => ({
     number: i + 1,
@@ -142,7 +153,7 @@ it('sends a plain-text ACS message with operation ID, Reply-To, ordered filename
   } as unknown as Awaited<ReturnType<EmailClient['beginSend']>>);
   const msg = message(
     event,
-    customer,
+    { ...customer, deliveryFormat: 'both' },
     [2, 7].map((number) => ({
       number,
       path: `folder/${number}.jpg`,
@@ -157,6 +168,13 @@ it('sends a plain-text ACS message with operation ID, Reply-To, ordered filename
   expect(msg.content.plainText).toMatch(/- #0002\n- #0007/);
   expect(msg.content.plainText).toContain('1:00:00');
   expect(msg.content.plainText).toContain('- #0007: "folder/7.jpg"');
+  expect(msg.content.plainText).toContain(
+    'Formato de entrega: Impresas y digitales',
+  );
+  expect(
+    message(event, customer, [], 'ref', '2026-08-14T04:00:00Z').content
+      .plainText,
+  ).toContain('Formato de entrega: No especificado');
   expect(await deliver(msg, 'operation')).toEqual({
     state: 'accepted',
     providerId: 'provider-id',
