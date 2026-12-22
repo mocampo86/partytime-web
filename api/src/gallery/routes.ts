@@ -15,7 +15,7 @@ import {
   type Entry,
 } from './storage.js';
 import { submit } from './selections.js';
-import { contact, numbers, GalleryError } from './validation.js';
+import { numbers, GalleryError, selectionContact } from './validation.js';
 
 export { parseForwardedClientIp };
 
@@ -195,12 +195,12 @@ export async function handle(
         throw new GalleryError(400, 'Referencia inválida.');
       const data = await body(
         req,
-        ['numbers', 'first', 'last', 'email', 'phone'],
+        ['numbers', 'first', 'last', 'email', 'phone', 'deliveryFormat'],
         2 * 1024 * 1024,
       );
       return galleryJson(
         200,
-        await submit(event, key, contact(data), numbers(data.numbers)),
+        await submit(event, key, selectionContact(data), numbers(data.numbers)),
       );
     }
     const pointer = await publication(event.id);

@@ -1,4 +1,5 @@
 import type { FormEvent } from 'react';
+import { deliveryFormatOptions } from '../../api/src/gallery/validation';
 
 const fields = [
   ['first', 'Nombre', 'given-name', 'text', 100],
@@ -22,22 +23,41 @@ export function ConfirmationForm({
     <>
       <p>{count} fotografías seleccionadas</p>
       <form onSubmit={submit}>
-        {fields.map(([name, title, auto, type, max]) => (
-          <label key={name}>
-            {title}
-            <input
-              name={name}
-              autoComplete={auto}
-              type={type}
-              required
-              maxLength={max}
-              readOnly={busy}
-              placeholder={
-                name === 'phone' ? '09X XXX XXX o +código de país' : undefined
-              }
-            />
-          </label>
-        ))}
+        <div className="eg-contact">
+          {fields.map(([name, title, auto, type, max]) => (
+            <label key={name}>
+              {title}
+              <input
+                name={name}
+                autoComplete={auto}
+                type={type}
+                required
+                maxLength={max}
+                readOnly={busy}
+                placeholder={
+                  name === 'phone' ? '09X XXX XXX o +código de país' : undefined
+                }
+              />
+            </label>
+          ))}
+        </div>
+        <fieldset className="eg-format">
+          <legend>¿Cómo querés recibir tus fotos?</legend>
+          <div className="eg-format-options">
+            {deliveryFormatOptions.map(({ value, label }) => (
+              <label key={value}>
+                <input
+                  type="radio"
+                  name="deliveryFormat"
+                  value={value}
+                  required
+                  disabled={busy}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
         <p>
           Utilizaremos estos datos únicamente para gestionar tu selección de
           fotografías y contactarte en relación con ella.

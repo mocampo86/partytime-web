@@ -293,9 +293,26 @@ test(
       last: 'Prueba',
       phone: '099 123 456',
       email: 'test@example.test',
+      deliveryFormat: 'digital',
       numbers: Array.from({ length: count }, (_, i) => count - i),
     };
     const key = randomUUID();
+    const missingFormat = { ...payload };
+    delete missingFormat.deliveryFormat;
+    assert.equal(
+      (await call('selections', missingFormat, randomUUID())).status,
+      400,
+    );
+    assert.equal(
+      (
+        await call(
+          'selections',
+          { ...payload, deliveryFormat: 'print' },
+          randomUUID(),
+        )
+      ).status,
+      400,
+    );
     const responses = await Promise.all([
       call('selections', payload, key),
       call('selections', payload, key),
@@ -303,6 +320,16 @@ test(
     assert.deepEqual(
       responses.map((r) => r.status),
       [200, 200],
+    );
+    assert.equal(
+      (
+        await call(
+          'selections',
+          { ...payload, deliveryFormat: 'printed' },
+          key,
+        )
+      ).status,
+      409,
     );
     const receipt = responses[0].jsonBody;
     assert.equal(receipt.reference, responses[1].jsonBody.reference);
@@ -312,6 +339,7 @@ test(
     assert.equal(row.mail, 'failed');
     assert.equal(row.errorCode, 'email_configuration');
     assert.equal(row.mailAttempts, 1);
+    assert.equal(row.deliveryFormat, 'digital');
     const details = [];
     for await (const chunk of table().listEntities({
       queryOptions: { filter: `PartitionKey eq '${receipt.reference}'` },
@@ -338,9 +366,54 @@ test(
     assert.notEqual(sent[0].operationId, receipt.reference);
     assert.ok(sent[0].mail.content.plainText.includes('- #0001'));
     assert.ok(sent[0].mail.content.plainText.includes(first.path));
+    assert.ok(
+      sent[0].mail.content.plainText.includes('Formato de entrega: Digitales'),
+    );
     const recoveredRow = await table().getEntity(event.id, 'selection:' + key);
     assert.equal(recoveredRow.mail, 'accepted');
     assert.equal(recoveredRow.mailAttempts, 2);
+    const legacyReference = randomUUID(),
+      legacyKey = randomUUID();
+    for await (const chunk of table().listEntities({
+      queryOptions: { filter: `PartitionKey eq '${receipt.reference}'` },
+    }))
+      await table().createEntity({
+        partitionKey: legacyReference,
+        rowKey: chunk.rowKey,
+        items: chunk.items,
+      });
+    await table().createEntity({
+      partitionKey: event.id,
+      rowKey: 'selection:' + legacyKey,
+      reference: legacyReference,
+      hash: 'legacy',
+      created: row.created,
+      count,
+      index: row.index,
+      ready: true,
+      mail: 'failed',
+      mailAttempts: 1,
+      first: 'María',
+      last: 'Prueba',
+      email: 'test@example.test',
+      phone: '+59899123456',
+    });
+    const legacyRecovery = await resendFailedSelection(event, legacyKey, {
+      db: table(),
+      send,
+    });
+    assert.equal(legacyRecovery.state, 'accepted');
+    assert.equal(sent.length, 2);
+    assert.ok(
+      sent[1].mail.content.plainText.includes(
+        'Formato de entrega: No especificado',
+      ),
+    );
+    await table().deleteEntity(event.id, 'selection:' + legacyKey);
+    for await (const chunk of table().listEntities({
+      queryOptions: { filter: `PartitionKey eq '${legacyReference}'` },
+    }))
+      await table().deleteEntity(legacyReference, chunk.rowKey);
     await assert.rejects(
       resendFailedSelection(event, key, { db: table(), send }),
       /fallo confirmado/,

@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from 'react';
 import logo from '../assets/branding/partytime-logo-horizontal.png';
-import { contact } from '../../api/src/gallery/validation';
+import { selectionContact } from '../../api/src/gallery/validation';
 import { ConfirmationForm } from './ConfirmationForm';
 import { PhotoGrid } from './PhotoGrid';
 import {
@@ -211,7 +211,7 @@ export default function EventGallery({ id }: { id: string }) {
       const fields = Object.fromEntries(new FormData(e.currentTarget));
       let client;
       try {
-        client = contact(fields);
+        client = selectionContact(fields);
       } catch (err) {
         setError((err as Error).message);
         return;

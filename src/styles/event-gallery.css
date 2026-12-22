@@ -61,6 +61,10 @@
 .eg form {
   gap: 1rem;
 }
+.eg-contact {
+  display: grid;
+  gap: 0.75rem 0.8rem;
+}
 .eg input,
 .eg button {
   border: var(--border-strong);
@@ -68,6 +72,52 @@
   color: var(--color-text);
   background: var(--color-surface-elevated);
   padding: 0.65rem 0.85rem;
+}
+.eg-format {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.eg-format legend {
+  padding: 0;
+  color: var(--color-text);
+  font-weight: 700;
+}
+.eg-format-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+.eg-format-options label:last-child {
+  grid-column: 1 / -1;
+}
+.eg-format-options label {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 0.7rem;
+  border: var(--border-subtle);
+  border-radius: 0.65rem;
+  background: var(--color-surface-elevated);
+  cursor: pointer;
+}
+.eg-format-options label:focus-within {
+  border-color: var(--color-primary);
+}
+.eg-format-options input[type='radio'] {
+  flex: none;
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--color-primary);
+}
+.eg-format-options input[type='radio']:disabled,
+.eg-format-options label:has(input:disabled) {
+  cursor: default;
+  opacity: 0.65;
 }
 .eg button {
   cursor: pointer;
@@ -152,6 +202,17 @@
 }
 .eg .eg-error {
   color: #ffbbb7;
+}
+@media (min-width: 34rem) {
+  .eg-contact {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .eg-format-options {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .eg-format-options label:last-child {
+    grid-column: auto;
+  }
 }
 @media (min-width: 42rem) {
   .eg-grid {

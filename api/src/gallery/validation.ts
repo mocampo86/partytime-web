@@ -17,6 +17,31 @@ function text(value: unknown, max: number) {
     throw new GalleryError(400, 'Revisá los campos obligatorios.');
   return value.trim();
 }
+export const deliveryFormatOptions = [
+  { value: 'printed', label: 'Impresas' },
+  { value: 'digital', label: 'Digitales' },
+  { value: 'both', label: 'Impresas y digitales' },
+] as const;
+export type DeliveryFormat = (typeof deliveryFormatOptions)[number]['value'];
+const deliveryFormats = new Set<string>(
+  deliveryFormatOptions.map((option) => option.value),
+);
+export function parseDeliveryFormat(value: unknown): DeliveryFormat {
+  if (typeof value !== 'string' || !deliveryFormats.has(value))
+    throw new GalleryError(400, 'Elegí cómo querés recibir tus fotos.');
+  return value as DeliveryFormat;
+}
+export function existingDeliveryFormat(value: unknown) {
+  return typeof value === 'string' && deliveryFormats.has(value)
+    ? (value as DeliveryFormat)
+    : undefined;
+}
+export function deliveryFormatLabel(value: DeliveryFormat | undefined) {
+  return (
+    deliveryFormatOptions.find((option) => option.value === value)?.label ??
+    'No especificado'
+  );
+}
 export function contact(body: Record<string, unknown>) {
   const first = text(body.first, 100),
     last = text(body.last, 100),
@@ -36,6 +61,13 @@ export function contact(body: Record<string, unknown>) {
     );
   return { first, last, email, phone };
 }
+export function selectionContact(body: Record<string, unknown>) {
+  return {
+    ...contact(body),
+    deliveryFormat: parseDeliveryFormat(body.deliveryFormat),
+  };
+}
+export type SelectionContact = ReturnType<typeof selectionContact>;
 export function numbers(value: unknown): number[] {
   if (
     !Array.isArray(value) ||
