@@ -61,6 +61,26 @@ test('watermark changes central pixels; strips metadata and respects maximum siz
   }
 });
 
+test('zero watermark opacity leaves central pixels visually uniform', async () => {
+  const original = await sharp({
+    create: { width: 1600, height: 800, channels: 3, background: '#777' },
+  })
+    .jpeg()
+    .toBuffer();
+  const preview = await renderPreview(original, 0);
+  const meta = await sharp(preview.data).metadata();
+  const stats = await sharp(preview.data)
+    .extract({
+      left: Math.floor(meta.width * 0.2),
+      top: Math.floor(meta.height * 0.4),
+      width: Math.floor(meta.width * 0.6),
+      height: Math.floor(meta.height * 0.2),
+    })
+    .stats();
+  for (const channel of stats.channels.slice(0, 3))
+    assert.ok(channel.max - channel.min < 15);
+});
+
 test(
   'isolated Azurite: catalog publication, atomic numbering, access and durable selection',
   { timeout: 480000 },
