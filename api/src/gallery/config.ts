@@ -25,10 +25,8 @@ export function required(name: string) {
   return value;
 }
 
-export function catalog(): GalleryEvent[] {
-  const configured: unknown = JSON.parse(
-    process.env.GALLERY_EVENTS_JSON || '[]',
-  );
+export function catalog(raw = process.env.GALLERY_EVENTS_JSON || '[]'): GalleryEvent[] {
+  const configured: unknown = JSON.parse(raw);
   if (!Array.isArray(configured))
     throw new Error('Invalid gallery configuration');
   const events = configured as GalleryEvent[];

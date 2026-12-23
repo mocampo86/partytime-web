@@ -47,6 +47,27 @@ Una clave de cuenta de Storage tiene más permisos que los estrictamente necesar
 
 ## Agregar un evento y cargar fotos
 
+### Desde GitHub Actions (solo manual)
+
+1. Subir las fotos a un contenedor **privado** en la cuenta de originales ya configurada. Elegir un ID nunca usado.
+2. En la SWA de producción, guardar el código en `GALLERY_CODE_<ID>` (ID en mayúsculas, guiones convertidos en `_`; por ejemplo `fiesta-2027` → `GALLERY_CODE_FIESTA_2027`). **No escribir el código, credenciales ni SAS en el formulario de Actions.**
+3. En **Actions → Crear evento de galería → Run workflow → main**, indicar ID, nombre visible y nombre del contenedor. La carpeta (con `/` final) y la fecha son opcionales. La opacidad por defecto es `0.45`; `0` publica sin marca de agua.
+4. Esperar el resultado antes de compartir `https://www.partytimeuy.com/eventos/<id>`. El workflow registra la entrada en Actions, publica **solo ese evento** y agrega la entrada activa a SWA únicamente si hay fotos en el índice publicado. No cambia los demás eventos ni activa una sincronización automática.
+
+Si la publicación falla, SWA no habilita el evento. Corregir la causa y repetir con los mismos datos: se reutilizan el registro de Actions y las previews. Si el contenedor/prefijo se ingresó mal y ya quedó registrado, revisar el catálogo y cualquier numeración asignada antes de elegir otro ID; el alta no sobrescribe eventos. Para actualizar las fotos de un evento existente, usar **Publicar galerias**, no el alta. Ambos workflows comparten el grupo de concurrencia; no editar los catálogos a mano durante un alta.
+
+**Configuración única para el alta:** crear el environment de GitHub `gallery-admin`, restringirlo a `main` y limitar quién puede ejecutar/aprobar el alta. Además de las variables y secretos del publicador (incluido `GALLERY_SYNC_ENABLED=true`), configurar allí:
+
+| Nombre | Configuración |
+|---|---|
+| `GALLERY_SWA_NAME`, `GALLERY_SWA_RESOURCE_GROUP` | Variables: nombre de la SWA de producción y su grupo. |
+| `GALLERY_AZURE_CLIENT_ID`, `GALLERY_AZURE_TENANT_ID`, `GALLERY_AZURE_SUBSCRIPTION_ID` | Variables para `azure/login` con OIDC. Vincular la identidad federada al sujeto `repo:<owner>/<repo>:environment:gallery-admin`, audiencia `api://AzureADTokenExchange`. Limitar los permisos a consultar y actualizar app settings en **esa SWA**. Esta identidad puede acceder a sus secretos; no usar una asignación a toda la suscripción. |
+| `GALLERY_VARIABLES_TOKEN` | Secreto: token de GitHub de acceso limitado a este repositorio con **Variables: read and write**, para leer y actualizar la variable de repositorio `GALLERY_EVENTS_JSON`. El token normal del workflow no otorga ese permiso. |
+
+Ambos catálogos `GALLERY_EVENTS_JSON` deben existir y ser válidos (usar `[]` al iniciar un sitio vacío). El workflow lee cada uno por separado para conservar sus entradas y estados. No requiere crear contenedores, tablas ni un nuevo servicio.
+
+### Configuración directa (alternativa)
+
 1. Elegir un id nuevo (minúsculas ASCII, números, guiones). Guardar un código aleatorio en una variable de SWA. No utilizar datos de clientes en nombres de recursos.
 2. Añadir al array `GALLERY_EVENTS_JSON` de ambos entornos un objeto como el siguiente. Reemplazar los ejemplos; `date` puede omitirse y `prefix: ""` abarca el contenedor. Usar `watermarkOpacity: 0` para prescindir de la marca de agua; los valores visibles se admiten entre 0.15 y 0.85.
 
