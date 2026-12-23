@@ -1,7 +1,5 @@
 name: Publicar galerias
 on:
-  schedule:
-    - cron: "13,43 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
