@@ -1,0 +1,63 @@
+name: Crear evento de galería
+on:
+  workflow_dispatch:
+    inputs:
+      event_id:
+        description: "ID para la URL (ej. fiesta-2027)"
+        required: true
+        type: string
+      name:
+        description: "Nombre visible"
+        required: true
+        type: string
+      container:
+        description: "Nombre del contenedor privado de originales (no URL)"
+        required: true
+        type: string
+      prefix:
+        description: "Carpeta de fotos, con barra final; vacío para la raíz"
+        type: string
+      date:
+        description: "Fecha opcional (AAAA-MM-DD)"
+        type: string
+      opacity:
+        description: "Marca de agua: 0 sin marca, o de 0.15 a 0.85"
+        required: true
+        default: "0.45"
+        type: string
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: gallery-publisher
+  cancel-in-progress: false
+jobs:
+  create:
+    if: github.ref == 'refs/heads/main' && vars.GALLERY_SYNC_ENABLED == 'true'
+    environment: gallery-admin
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix api ci && npm --prefix api run build && npm --prefix tools/gallery-sync ci --omit=dev
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.GALLERY_AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.GALLERY_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.GALLERY_AZURE_SUBSCRIPTION_ID }}
+      - run: node tools/gallery-sync/create-event.mjs
+        env:
+          EVENT_INPUTS: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ secrets.GALLERY_VARIABLES_TOKEN }}
+          SWA_NAME: ${{ vars.GALLERY_SWA_NAME }}
+          SWA_GROUP: ${{ vars.GALLERY_SWA_RESOURCE_GROUP }}
+          AZURE_TABLES_CONNECTION_STRING: ${{ secrets.GALLERY_TABLE_CONNECTION }}
+          GALLERY_TABLE_NAME: ${{ vars.GALLERY_TABLE_NAME }}
+          GALLERY_SOURCE_CONNECTION_STRING: ${{ secrets.GALLERY_SOURCE_CONNECTION_STRING }}
+          GALLERY_BLOB_CONNECTION_STRING: ${{ secrets.GALLERY_BLOB_CONNECTION_STRING }}
+          GALLERY_PREVIEW_CONTAINER: ${{ vars.GALLERY_PREVIEW_CONTAINER }}
